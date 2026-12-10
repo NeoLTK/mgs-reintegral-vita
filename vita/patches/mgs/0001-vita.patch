@@ -511,6 +511,52 @@ index 933e3d014d04d9bee4000706b4f3aae7160e262f..a87dead10700b7d5f8eb0aaf848da5ff
      // If the items are explicitly disabled (e.g from gcl command MENU)
      return (GM_DisableItem & bit) != 0;
  }
+diff --git a/source/menu/menuman.c b/source/menu/menuman.c
+index 781ee2d0ec81b2a91add5794b3c6821398889e89..4a53b8a4a3e5ef66b6627da135d5969995eee847 100644
+--- a/source/menu/menuman.c
++++ b/source/menu/menuman.c
+@@ -12,6 +12,7 @@
+ #ifdef MGS_NATIVE
+ #include "mgs_subtitles.h"
+ #include "mgs_radar.h"
++#include "mgs_video.h"
+ #endif
+ #ifdef MGS_GODOT_SCENE
+ #include "mgs_godot_bars.h"
+@@ -98,7 +99,33 @@ static void Act(MenuWork *work)
+             {
+                 if ((field_28_flags & idx_as_flag) != 0)
+                 {
++#ifdef MGS_NATIVE
++                    /* on a 16:9 screen the item box keeps to the left edge
++                       and the weapon box to the right one, scaled like the
++                       rest of the HUD (the radar does the same, radar.c):
++                       their transform added after them is drawn before them,
++                       the HUD's own added before them is drawn after them */
++                    int       anchor = i == MENU_ITEM     ? MGS_VIDEO_HUD_LEFT
++                                     : i == MENU_WEAPON   ? MGS_VIDEO_HUD_RIGHT
++                                                          : -1;
++                    DR_TPAGE *mode;
++
++                    if (anchor >= 0)
++                    {
++                        NEW_PRIM(mode, work);
++                        MgsVideoSetDrawMode(mode, MGS_VIDEO_HUD);
++                        addPrim(pOtStart, mode);
++                    }
++#endif
+                     work->field_2C_modules[i](work, pOtStart);
++#ifdef MGS_NATIVE
++                    if (anchor >= 0)
++                    {
++                        NEW_PRIM(mode, work);
++                        MgsVideoSetDrawMode(mode, anchor);
++                        addPrim(pOtStart, mode);
++                    }
++#endif
+                 }
+                 idx_as_flag *= 2;
+             }
 diff --git a/source/menu/radar.c b/source/menu/radar.c
 index b6f487667d1008cf9a904d720123dab4de52a39e..e77f6d4550fe3eeca751f20833fbf9be1a4763ae 100644
 --- a/source/menu/radar.c

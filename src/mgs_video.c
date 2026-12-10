@@ -105,6 +105,9 @@ static int SetChannelTransform(int mode, int centre)
     if (mode == MGS_VIDEO_HUD_RIGHT)
         return Psyz_GpuSetFrameTransform(view_numerator, view_denominator,
                                         centre + FRAME_WIDTH / 2, 1) == 0;
+    if (mode == MGS_VIDEO_HUD_LEFT)
+        return Psyz_GpuSetFrameTransform(view_numerator, view_denominator,
+                                        centre - FRAME_WIDTH / 2, 1) == 0;
     return Psyz_GpuSetFrameTransform(view_numerator, view_denominator,
                                     centre, mode == MGS_VIDEO_HUD) == 0;
 }
@@ -112,7 +115,7 @@ static int SetChannelTransform(int mode, int centre)
 static int VideoCommand(const u_long *words, int available, void *userdata)
 {
     (void)userdata;
-    if (available < 1 || (words[0] & 0x00ffffffu) > MGS_VIDEO_HUD_RIGHT)
+    if (available < 1 || (words[0] & 0x00ffffffu) > MGS_VIDEO_HUD_LEFT)
         return -1;
     int mode = (int)(words[0] & 0x00ffffffu);
 #ifdef MGS_GODOT_SCENE
