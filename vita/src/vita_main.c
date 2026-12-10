@@ -199,6 +199,7 @@ int vita_camera_tps;      /* --vita-camera-tps: experimental, game/camera.c */
 int vita_camera_speed = 2; /* --vita-camera-speed=1..4 */
 int vita_camera_follow = 1; /* --vita-camera-follow=1..4: classic, no limit, recentre, smooth */
 int vita_stealth;           /* --vita-stealth: the stealth camouflage, for tests (game/gamed.c) */
+int vita_test_stealth_only; /* --vita-test-stealth-only: and no other item */
 
 /* the value of a --vita-name=value option, or NULL */
 static const char* VitaArgValue(const char* prefix) {
@@ -322,6 +323,9 @@ static int HostMain(void) {
     }
     if (HasArg("--vita-stealth")) {
         vita_stealth = 1;
+    }
+    if (HasArg("--vita-test-stealth-only")) {
+        vita_test_stealth_only = 1;
     }
     {
         /* a double tap in the centre of the front screen cycles them in game

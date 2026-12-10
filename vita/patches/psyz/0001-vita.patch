@@ -1,5 +1,5 @@
 diff --git a/psyz/include/psyz/audio.h b/psyz/include/psyz/audio.h
-index 06dce77..2621bc6 100644
+index 06dce77f19f46dc59a06d7e2e6230e66a617feed..2621bc64c4f8006452f0ba78e5405b95239cd514 100644
 --- a/psyz/include/psyz/audio.h
 +++ b/psyz/include/psyz/audio.h
 @@ -84,6 +84,29 @@ typedef struct {
@@ -33,7 +33,7 @@ index 06dce77..2621bc6 100644
  }
  #endif
 diff --git a/psyz/src/platform/psyz.c b/psyz/src/platform/psyz.c
-index 0842306..6b8dcc6 100644
+index 084230641837de3ed682fdd3de7d52e8f657c36a..6b8dcc633189bb114d3b24bff9e8281a4a5c16f6 100644
 --- a/psyz/src/platform/psyz.c
 +++ b/psyz/src/platform/psyz.c
 @@ -14,9 +14,18 @@
@@ -66,7 +66,7 @@ index 0842306..6b8dcc6 100644
                  dst[0] = 0;
              }
 diff --git a/psyz/src/platform/sdl3_common.h b/psyz/src/platform/sdl3_common.h
-index 1b8339d..1e77690 100644
+index 1b8339ddf33347ee3b8006a2f6201c7b211441a5..1e77690308b748892e2dea91d955e3be8bf2140e 100644
 --- a/psyz/src/platform/sdl3_common.h
 +++ b/psyz/src/platform/sdl3_common.h
 @@ -31,6 +31,12 @@
@@ -105,7 +105,7 @@ index 1b8339d..1e77690 100644
      return false;
  }
 diff --git a/psyz/src/psyz/libgpu.c b/psyz/src/psyz/libgpu.c
-index 7d9e7ff..18d43a3 100644
+index 7d9e7ff62887c11a2c6bf3217497a27e866799af..18d43a31ceefac5843123c54c0bc35d3e550d11c 100644
 --- a/psyz/src/psyz/libgpu.c
 +++ b/psyz/src/psyz/libgpu.c
 @@ -1,3 +1,4 @@
@@ -209,7 +209,7 @@ index 7d9e7ff..18d43a3 100644
      return 0;
  }
 diff --git a/psyz/src/psyz/psyz_spu.c b/psyz/src/psyz/psyz_spu.c
-index 9e538e0..0c338ee 100644
+index 9e538e09321bd95097c94f11fa3008cf58f4be1f..0c338ee55806ca2c9aa5b3a31f0a96e3e3e3bd7a 100644
 --- a/psyz/src/psyz/psyz_spu.c
 +++ b/psyz/src/psyz/psyz_spu.c
 @@ -53,6 +53,19 @@ static struct {

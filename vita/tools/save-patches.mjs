@@ -45,7 +45,8 @@ for (const name of names) {
   if (added.length) {
     git(["add", "--intent-to-add", "--", ...added]);
   }
-  const patch = git(["diff", "--binary", base]);
+  /* full blob ids: the same patch whatever the clone's abbreviation length */
+  const patch = git(["diff", "--binary", "--full-index", base]);
   fs.mkdirSync(patchDir, { recursive: true });
   const file = path.join(patchDir, "0001-vita.patch");
   if (patch.trim() === "") {

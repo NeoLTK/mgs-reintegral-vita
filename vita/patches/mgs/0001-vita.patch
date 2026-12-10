@@ -1,5 +1,5 @@
 diff --git a/source/chara/snake/sna_init.c b/source/chara/snake/sna_init.c
-index 61985ea..9f8821c 100644
+index 61985eac1c46f9599a41b74e691665d6e9634b94..9f8821c9f832bbc02b651a1c3af2fb0777bc42fb 100644
 --- a/source/chara/snake/sna_init.c
 +++ b/source/chara/snake/sna_init.c
 @@ -193,6 +193,14 @@ ACTPACK weapon_actions_8009ED8C[10] =
@@ -36,7 +36,7 @@ index 61985ea..9f8821c 100644
      work->field_A44 = work->control.mov;
      work->field_A60 = work->control.mov;
 diff --git a/source/chara/snake_vr/sna_init.c b/source/chara/snake_vr/sna_init.c
-index c6f0101..3001847 100644
+index c6f0101088ce4736e205292a0b12e44e13cc816d..30018472c9ff87a8cf334943093d62e98710e1b5 100644
 --- a/source/chara/snake_vr/sna_init.c
 +++ b/source/chara/snake_vr/sna_init.c
 @@ -149,6 +149,10 @@ ACTPACK weapon_actions_8009ED8C[10] =
@@ -69,7 +69,7 @@ index c6f0101..3001847 100644
      work->field_A44 = work->control.mov;
      work->field_A60 = work->control.mov;
 diff --git a/source/game/camera.c b/source/game/camera.c
-index 7abccad..e2f8a05 100644
+index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..e2f8a05b451a4aeb76cb2278ee6fa42ba05d1d7a 100644
 --- a/source/game/camera.c
 +++ b/source/game/camera.c
 @@ -921,6 +921,279 @@ void GM_PanCamera(SVECTOR *pan)
@@ -363,10 +363,10 @@ index 7abccad..e2f8a05 100644
              &gUnkCameraStruct2_800B7868.position,
              &gUnkCameraStruct2_800B7868.target,
 diff --git a/source/game/gamed.c b/source/game/gamed.c
-index 53871f6..4d2f767 100644
+index 53871f60828ac1400a76f1fa0f8acbbcc3b383bc..aca9a576c1a27e012b7070d69f1579429523063a 100644
 --- a/source/game/gamed.c
 +++ b/source/game/gamed.c
-@@ -421,6 +421,31 @@ static void Act(Work *work)
+@@ -421,6 +421,47 @@ static void Act(Work *work)
  
  #ifdef MGS_NATIVE
          MgsBonusItemsApply(GM_GetArea(0));
@@ -376,10 +376,26 @@ index 53871f6..4d2f767 100644
 +            /* --vita-stealth (vita_main.c), for tests: the stealth camouflage
 +               in the inventory at every area, a loaded game included (the
 +               bonus items above only come with a new game) */
-+            extern int vita_stealth;
++            extern int vita_stealth, vita_test_stealth_only;
 +            short     *stealth = &GM_Items[IT_Stealth];
 +            int        i, disabled = 0;
 +
++            /* --vita-test-stealth-only: no other item (a stage started
++               directly comes with forty of them in the item window) */
++            if (vita_stealth && vita_test_stealth_only)
++            {
++                for (i = 0; i < IT_Max; i++)
++                {
++                    if (i != IT_Stealth && GM_Items[i] >= 0)
++                    {
++                        GM_Items[i] = -1;
++                    }
++                }
++                if (GM_Item != IT_Stealth)
++                {
++                    GM_Item = IT_None;
++                }
++            }
 +            if (vita_stealth && (*stealth == -1 || *stealth == 0))
 +            {
 +                for (i = 0; i < IT_Max; i++)
@@ -399,7 +415,7 @@ index 53871f6..4d2f767 100644
          if ((GM_LoadRequest & 0x10) != 0)
          {
 diff --git a/source/game/motion.c b/source/game/motion.c
-index 2ce17e2..559f744 100644
+index 2ce17e256ac63b1d2e4e653890e89bbdc56d6bcc..559f74422e5bd35738b92b05e10b5b455ea26766 100644
 --- a/source/game/motion.c
 +++ b/source/game/motion.c
 @@ -426,7 +426,7 @@ STATIC void InflateKeyframe(MOTION_SEGMENT *m_seg)
@@ -439,7 +455,7 @@ index 2ce17e2..559f744 100644
          v |= ~((1 << y) - 1);   \
      }                           \
 diff --git a/source/game/script.c b/source/game/script.c
-index 628d3b0..db70450 100644
+index 628d3b04f774192c5cc7628ab539f53763a3a32d..db704503dc168b2cc11a54ae7810167f319e3e0d 100644
 --- a/source/game/script.c
 +++ b/source/game/script.c
 @@ -757,7 +757,9 @@ static int SystemCmd(char *top)
@@ -454,7 +470,7 @@ index 628d3b0..db70450 100644
          if (GCL_GetOption(options[i]))
          {
 diff --git a/source/libdg/trans.c b/source/libdg/trans.c
-index e71e1af..36b7f2b 100644
+index e71e1af7c2642164da59d9c4ef01a8efc2f78d48..36b7f2b7e9056a909fbdfbc064431d8497f8cbb3 100644
 --- a/source/libdg/trans.c
 +++ b/source/libdg/trans.c
 @@ -91,7 +91,8 @@ STATIC unsigned int DG_WriteObjVerticesIndirect( unsigned int vidx, POLY_GT4 *pa
@@ -468,7 +484,7 @@ index e71e1af..36b7f2b 100644
      }
  
 diff --git a/source/menu/datasave.c b/source/menu/datasave.c
-index aa57dac..4ba8982 100644
+index aa57dacd84d6308415ead80cc401ce34bae05c63..4ba89825c12f857b104144f44a45eb2f9e200ca1 100644
 --- a/source/menu/datasave.c
 +++ b/source/menu/datasave.c
 @@ -936,7 +936,9 @@ STATIC void menu_radio_do_file_mode_helper2_8004A87C(int idx, int param_2, int p
@@ -483,7 +499,7 @@ index aa57dac..4ba8982 100644
      pElem->field_8_pFn = menu_radio_do_file_mode_helper2_helper_8004A4C4;
      pElem->field_C_unk1 = (RadioFileModeUnk1 *)pUnk; // TODO: Fix cast
 diff --git a/source/menu/item.c b/source/menu/item.c
-index 933e3d0..a87dead 100644
+index 933e3d014d04d9bee4000706b4f3aae7160e262f..a87dead10700b7d5f8eb0aaf848da5ffef7aa9ef 100644
 --- a/source/menu/item.c
 +++ b/source/menu/item.c
 @@ -332,7 +332,7 @@ int is_disable_item(int item)
@@ -496,7 +512,7 @@ index 933e3d0..a87dead 100644
      return (GM_DisableItem & bit) != 0;
  }
 diff --git a/source/menu/radar.c b/source/menu/radar.c
-index b6f4876..e77f6d4 100644
+index b6f487667d1008cf9a904d720123dab4de52a39e..e77f6d4550fe3eeca751f20833fbf9be1a4763ae 100644
 --- a/source/menu/radar.c
 +++ b/source/menu/radar.c
 @@ -10,6 +10,7 @@
@@ -540,7 +556,7 @@ index b6f4876..e77f6d4 100644
  
  #ifdef MGS_NATIVE
 diff --git a/source/menu/radio.c b/source/menu/radio.c
-index b5fac31..96aa0e1 100644
+index b5fac3114b2d656faa9033078310a00a8b62d74f..96aa0e1c95e4fe10c399706fdd65a81e19417f10 100644
 --- a/source/menu/radio.c
 +++ b/source/menu/radio.c
 @@ -32,6 +32,26 @@ static int ReiCodecTurboHeld(unsigned short status, int flags)
@@ -581,7 +597,7 @@ index b5fac31..96aa0e1 100644
                  ))
              {
 diff --git a/source/menu/weapon.c b/source/menu/weapon.c
-index 945c1c7..a7aacc4 100644
+index 945c1c7b4b123abd260c74b701539a9796845a0f..a7aacc49c07ccc65b49b7ab740dc79eda6f84a0d 100644
 --- a/source/menu/weapon.c
 +++ b/source/menu/weapon.c
 @@ -952,7 +952,8 @@ int menu_weapon_isWeaponDisabled_8003DF30(int weaponId)
@@ -595,7 +611,7 @@ index 945c1c7..a7aacc4 100644
  
  // Also see dword_8009E3E4, dword_8009E444.
 diff --git a/source/overlays/s14e/animal/zako14/override.c b/source/overlays/s14e/animal/zako14/override.c
-index 84f10dd..e92ff74 100644
+index 84f10ddaf72427b818a9abfd6757460f1c66fe04..e92ff74b22a2e5dd3297067357e915bea423b8bd 100644
 --- a/source/overlays/s14e/animal/zako14/override.c
 +++ b/source/overlays/s14e/animal/zako14/override.c
 @@ -168,7 +168,8 @@ void s14e_800C9DE8(Work *work, int time)
@@ -609,7 +625,7 @@ index 84f10dd..e92ff74 100644
      MATRIX world;
  
 diff --git a/source/takabe/wt_area.c b/source/takabe/wt_area.c
-index 546dc0f..a5d28cd 100644
+index 546dc0fba87b56d71a70508868c096147e5c7e9b..a5d28cde8d35175bb677bdaba9b4fcb5557e3308 100644
 --- a/source/takabe/wt_area.c
 +++ b/source/takabe/wt_area.c
 @@ -147,7 +147,8 @@ static void Act( Work *work )

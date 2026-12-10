@@ -370,6 +370,17 @@ static bool MovesWrite(int x0, int y0, int x1, int y1);
  * texture unit only sees it once the scene has ended */
 static int16_t scene_x0[VRAM_H], scene_x1[VRAM_H];
 static int scene_y0 = 0, scene_y1 = VRAM_H - 1;
+/* the part of it drawn by other primitives than polygons sampling fb. A
+ * polygon sampling fb ends the scene only for these: the stealth camouflage
+ * (equip/kogaku2.c) textures each polygon of Snake with the picture behind
+ * it, and ending the scene for each one made 37 scenes a frame (25 fps). The
+ * polygons of such a batch may then see each other or not, as the tiles
+ * come; sprites (the water ripple) keep ending it for any overlap.
+ * "fbpoly 0" ends it for any overlap as before. */
+static int16_t solid_x0[VRAM_H], solid_x1[VRAM_H];
+static int solid_y0 = 0, solid_y1 = VRAM_H - 1;
+static bool marking_fb_polygon; /* the primitive being marked is such a polygon */
+static int fb_polygon_feedback = 1;
 
 static SceGxmTexture fb_point_texture; /* fb sampled texel for texel */
 
@@ -979,6 +990,12 @@ static void SceneReset(void) {
     }
     scene_y0 = VRAM_H;
     scene_y1 = -1;
+    for (int y = solid_y0; y <= solid_y1; ++y) {
+        solid_x0[y] = INT16_MAX;
+        solid_x1[y] = -1;
+    }
+    solid_y0 = VRAM_H;
+    solid_y1 = -1;
 }
 
 static void SceneMark(int x0, int y0, int x1, int y1) {
@@ -999,6 +1016,19 @@ static void SceneMark(int x0, int y0, int x1, int y1) {
     }
     scene_y0 = SDL_min(scene_y0, y0);
     scene_y1 = SDL_max(scene_y1, y1);
+    if (marking_fb_polygon) {
+        return;
+    }
+    for (int y = y0; y <= y1; ++y) {
+        if (x0 < solid_x0[y]) {
+            solid_x0[y] = (int16_t)x0;
+        }
+        if (x1 > solid_x1[y]) {
+            solid_x1[y] = (int16_t)x1;
+        }
+    }
+    solid_y0 = SDL_min(solid_y0, y0);
+    solid_y1 = SDL_max(solid_y1, y1);
 }
 
 static bool SceneHit(int x0, int y0, int x1, int y1) {
@@ -1006,6 +1036,18 @@ static bool SceneHit(int x0, int y0, int x1, int y1) {
     y1 = SDL_min(y1, scene_y1);
     for (int y = y0; y <= y1; ++y) {
         if (scene_x1[y] >= x0 && scene_x0[y] <= x1) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* the same for what a polygon sampling fb needs to see (see solid_x0) */
+static bool SceneHitSolid(int x0, int y0, int x1, int y1) {
+    y0 = SDL_max(y0, solid_y0);
+    y1 = SDL_min(y1, solid_y1);
+    for (int y = y0; y <= y1; ++y) {
+        if (solid_x1[y] >= x0 && solid_x0[y] <= x1) {
             return true;
         }
     }
@@ -1767,10 +1809,11 @@ static DrawState FastState(bool textured, bool semi, uint16_t tpage, uint8_t vie
  * the view to sample (*palette for P4/P8). 15-bit pages the GPU drew are
  * sampled from fb itself, at the internal resolution, instead of being read
  * back by the CPU (screen effects that copy the picture onto itself); the
- * scene ends first if it wrote them, since the texture unit only sees memory.
- * Call before UseState: both may end the scene or drain the GPU. */
+ * scene ends first if it wrote them, since the texture unit only sees memory
+ * (for a polygon: unless only other polygons sampling fb wrote them, see
+ * solid_x0). Call before UseState: both may end the scene or drain the GPU. */
 static uint8_t PrepareFastTexture(uint16_t tpage, uint16_t clut, int umin, int umax, int vmin,
-                                  int vmax, const void** palette) {
+                                  int vmax, const void** palette, bool polygon) {
     int depth = (tpage >> 7) & 3;
     *palette = NULL;
     if (depth >= 2) {
@@ -1781,7 +1824,9 @@ static uint8_t PrepareFastTexture(uint16_t tpage, uint16_t clut, int umin, int u
             FlushMoves();
         }
         if (fb_reads_on && TilesHit(gpu_dirty, x0, y0, x1, y1)) {
-            if (in_scene && SceneHit(x0, y0, x1, y1)) {
+            bool hit = polygon && fb_polygon_feedback ? SceneHitSolid(x0, y0, x1, y1)
+                                                      : SceneHit(x0, y0, x1, y1);
+            if (in_scene && hit) {
                 EndScene();
                 stats.breaks++;
             }
@@ -2083,9 +2128,10 @@ static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, boo
     }
     {
         uint8_t view = textured
-                           ? PrepareFastTexture(tpage, clut, umin, umax, vmin, vmax, &palette)
+                           ? PrepareFastTexture(tpage, clut, umin, umax, vmin, vmax, &palette, true)
                            : VIEW_NONE;
         DrawState s = FastState(textured, semi, textured ? tpage : cur_tpage, view, palette);
+        marking_fb_polygon = view == VIEW_FB && fb_polygon_feedback;
         TexMap m = MakeTexMap(textured, tpage);
         ClipVertex c[4];
         for (int i = 0; i < count; ++i) {
@@ -2104,6 +2150,7 @@ static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, boo
         }
     }
     MarkDrawn(fx0, fy0, fx1, fy1);
+    marking_fb_polygon = false;
 }
 
 static void EmitLine(PrimVertex a, PrimVertex b, bool semi) {
@@ -2320,7 +2367,7 @@ static int DrawPrimitive(u_long* words, int max_len) {
         if (!textured || FastTexture(cur_tpage, u, u + source_w - 1, v, v + h - 1)) {
             const void* palette = NULL;
             uint8_t view = textured ? PrepareFastTexture(cur_tpage, clut, u, u + source_w - 1, v,
-                                                         v + h - 1, &palette)
+                                                         v + h - 1, &palette, false)
                                     : VIEW_NONE;
             DrawState s = FastState(textured, semi, cur_tpage, view, palette);
             TexMap m = MakeTexMap(textured, cur_tpage);
@@ -3751,6 +3798,10 @@ void Vita_RenderCommand(const char* cmd) {
     } else if (strncmp(cmd, "fbread", 6) == 0) {
         fb_reads_on = atoi(cmd + 6);
         printf("[gpu] fb reads %s\n", fb_reads_on ? "on" : "off");
+    } else if (strncmp(cmd, "fbpoly", 6) == 0) {
+        fb_polygon_feedback = atoi(cmd + 6);
+        printf("[gpu] polygons sampling fb end the scene for %s\n",
+               fb_polygon_feedback ? "other primitives only" : "any overlap");
     } else if (strncmp(cmd, "dprobe", 6) == 0) {
         /* dprobe Y: the last displayed buffer, screen row Y, columns 0..47 */
         int y = 0;
