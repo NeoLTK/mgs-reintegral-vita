@@ -1,0 +1,624 @@
+diff --git a/source/chara/snake/sna_init.c b/source/chara/snake/sna_init.c
+index 61985ea..9f8821c 100644
+--- a/source/chara/snake/sna_init.c
++++ b/source/chara/snake/sna_init.c
+@@ -193,6 +193,14 @@ ACTPACK weapon_actions_8009ED8C[10] =
+     {&NoneStill,     NULL,          &AllTrans, &NoneDamage,  &PSG1Attack,     &e6_8009ED48[3], &e7_8009ED68}
+ };
+ 
++/* The action pack of a weapon. With no weapon (GM_Weapon == -1) the PS1 code
++   took weapon_actions_8009ED8C[-1], which is actions_no_weapon_8009ED70 only
++   because the PS1 linker placed it right before this table. GCC (Vita) lays
++   them out apart: Snake then read his motions from unrelated data (motion
++   242, root height 24605) and sank under the dock after the opening Codec. */
++#define SNA_ACTPACK(weapon) \
++    ((weapon) < 0 ? &actions_no_weapon_8009ED70 : &weapon_actions_8009ED8C[(weapon)])
++
+ void *dword_8009EEA4[] = {
+     sna_anim_idle_8005275C,
+     sna_anim_crouch_800527DC,
+@@ -1918,7 +1926,7 @@ static inline int sna_weapon_switching_helper2_800511BC(SnaInitWork *work, int c
+     work->field_926 = 0;
+     work->field_924 = 0;
+     work->field_908_weapon_actor = pWeaponActor;
+-    work->actpack = &weapon_actions_8009ED8C[GM_Weapon];
++    work->actpack = SNA_ACTPACK(GM_Weapon);
+ 
+     return 0;
+ }
+@@ -8368,7 +8376,7 @@ static inline void InitEmpty(SnaInitWork *work)
+ 
+     sna_800515BC(work, 0);
+ 
+-    work->actpack = &weapon_actions_8009ED8C[GM_Weapon];
++    work->actpack = SNA_ACTPACK(GM_Weapon);
+     work->field_A28 = 450;
+     work->field_A44 = work->control.mov;
+     work->field_A60 = work->control.mov;
+diff --git a/source/chara/snake_vr/sna_init.c b/source/chara/snake_vr/sna_init.c
+index c6f0101..3001847 100644
+--- a/source/chara/snake_vr/sna_init.c
++++ b/source/chara/snake_vr/sna_init.c
+@@ -149,6 +149,10 @@ ACTPACK weapon_actions_8009ED8C[10] =
+     {&NoneStill,     NULL,          &AllTrans, &NoneDamage,  &PSG1Attack,     &e6_8009ED48[3], &e7_8009ED68}
+ };
+ 
++/* GM_Weapon == -1 (no weapon) relied on the PS1 layout (see chara/snake) */
++#define SNA_ACTPACK(weapon) \
++    ((weapon) < 0 ? &actions_no_weapon_8009ED70 : &weapon_actions_8009ED8C[(weapon)])
++
+ void *dword_8009EEA4[] = {
+     sna_anim_idle_8005275C,
+     sna_anim_crouch_800527DC,
+@@ -1839,7 +1843,7 @@ static inline int sna_weapon_switching_helper2_800511BC(SnaInitWork *work, int c
+     work->field_926 = 0;
+     work->field_924 = 0;
+     work->field_908_weapon_actor = pWeaponActor;
+-    work->actpack = &weapon_actions_8009ED8C[GM_Weapon];
++    work->actpack = SNA_ACTPACK(GM_Weapon);
+ 
+     return 0;
+ }
+@@ -7907,7 +7911,7 @@ static inline void InitEmpty(SnaInitWork *work)
+ 
+     sna_800515BC(work, 0);
+ 
+-    work->actpack = &weapon_actions_8009ED8C[GM_Weapon];
++    work->actpack = SNA_ACTPACK(GM_Weapon);
+     work->field_A28 = 450;
+     work->field_A44 = work->control.mov;
+     work->field_A60 = work->control.mov;
+diff --git a/source/game/camera.c b/source/game/camera.c
+index 7abccad..e2f8a05 100644
+--- a/source/game/camera.c
++++ b/source/game/camera.c
+@@ -921,6 +921,279 @@ void GM_PanCamera(SVECTOR *pan)
+     GV_AddVec3(&svec_800ABA88, pan, &svec_800ABA88);
+ }
+ 
++#ifdef __vita__
++/* Experimental third-person camera (Vita port, --vita-camera-tps from the
++ * options menu): behind Snake instead of the stage's cameras. The right
++ * stick turns it and tilts it; the left stick moves Snake relative to it, as
++ * the rotating cameras of some areas do (the pad origin follows the camera).
++ * A wall between Snake and the camera brings it in front of the wall (the
++ * player's line of sight). The stage's cameras come back for first person,
++ * cut-ins, demos, the wall-hugging view and whenever the player has no
++ * control.
++ *
++ * Follow (--vita-camera-follow=N; a double tap in the centre of the front
++ * screen cycles them in game and shows the name for two seconds):
++ *  1 classic: while Snake moves and the right stick rests, the camera eases
++ *    back behind him (a 24th of the gap per frame), within 105 degrees only.
++ *  2 no limit: the same at any angle. Coming straight at the camera, Snake
++ *    and the camera may spin round together: the stick is read in the
++ *    camera's frame, which the follow turns.
++ *  3 recentre: the classic ease up to 90 degrees, then less and less, down
++ *    to nothing when Snake comes straight at the camera (no spinning): a
++ *    little off that line, it starts turning, and Snake's way with it, which
++ *    the player follows with the left stick. It never works against the right
++ *    stick and adds to it when both turn the same way. When Snake stops while
++ *    facing the camera, it swings behind him.
++ *  4 smooth: the same without that swing, as third-person games do.
++ * Back against a wall the stage's corner view takes over, the controls keep
++ * the third-person frame (he stays there while the stick pushes into the
++ * wall); when Snake leaves the wall the camera comes back where it was. */
++extern int vita_camera_tps;
++extern int vita_camera_speed;  /* 1..4, 2 by default (--vita-camera-speed=N) */
++extern int vita_camera_follow; /* 1..4 (--vita-camera-follow=N) */
++extern int vita_camera_toggle; /* double taps not handled yet (vita_input.c) */
++void Vita_RightStick(int *x, int *y); /* -128..127 each, 0 in the dead zone */
++void Vita_LeftInput(int *x, int *y);  /* the left stick or the D-pad, the same way */
++void MENU_Locate(int xpos, int ypos, int flags);
++void MENU_Color(int r, int g, int b);
++int  MENU_Printf(const char *fmt, ...);
++
++#define TPS_TRACK        2400 /* from the point looked at */
++#define TPS_HEIGHT       250  /* the point looked at, above the eyes */
++#define TPS_PITCH        120  /* about 10 degrees down */
++#define TPS_PITCH_MIN    ( -150 )
++#define TPS_PITCH_MAX    650
++#define TPS_NEAR         350  /* the closest a wall may bring the camera */
++#define TPS_WALL_GAP     120
++#define TPS_EASE         24   /* the follow: a 24th of the gap per frame */
++#define TPS_LIMIT        1200 /* classic: only within 105 degrees */
++#define TPS_FACING_BACK  1365 /* smooth: stopped more than 120 degrees off... */
++#define TPS_STOP_FRAMES  4    /* ...for 4 frames: the camera swings behind */
++#define TPS_SWING        5    /* that swing: a fifth of the gap per frame */
++#define TPS_LABEL_FRAMES 60   /* the follow's name after a double tap: 2 s */
++
++static int     tps_active;
++static int     tps_resume;   /* left for the wall-hugging view: come back as it was */
++static int     tps_yaw;
++static int     tps_pitch = TPS_PITCH;
++static int     tps_track = TPS_TRACK;
++static SVECTOR tps_target;
++static int     tps_origin;   /* the controls' frame given to the game last */
++static int     tps_moved;    /* smooth: the left stick was held (a stop to come) */
++static int     tps_still;    /* smooth: frames since it was released */
++static int     tps_swing;    /* smooth: swinging behind Snake after a stop */
++static int     tps_label;    /* frames left showing the follow's name */
++
++#define TPS_FOLLOWS 4
++static const char *const tps_follow_names[TPS_FOLLOWS] = {
++    "CAMERA V1 CLASSIC", "CAMERA V2 NO LIMIT", "CAMERA V3 RECENTRE", "CAMERA V4 SMOOTH"};
++
++/* TPS_ON: the third-person camera; TPS_WALL: Snake against a wall, the
++   stage's view with the third-person controls; TPS_OFF: the stage's camera */
++enum { TPS_OFF, TPS_ON, TPS_WALL };
++
++static int TpsMode(void)
++{
++    if (!vita_camera_tps || !GM_PlayerControl || !GM_PlayerControl->map ||
++        GM_Camera.first_person != 0 || (GM_Camera.flag & 0x100) ||
++        (GM_GameStatus & (STATE_DEMO | STATE_PADDEMO | STATE_PADRELEASE |
++                          STATE_CUT_IN | STATE_GAME_OVER)) ||
++        (GM_PlayerStatus & (PLAYER_WATCH | PLAYER_NORMAL_WATCH | PLAYER_NOT_PLAYABLE |
++                            PLAYER_GAME_OVER)))
++    {
++        return TPS_OFF;
++    }
++    return (GM_PlayerStatus & PLAYER_CAUTION) ? TPS_WALL : TPS_ON;
++}
++
++/* recentre and smooth (3, 4): the classic ease up to 90 degrees, then
++   fading as a cosine down to nothing when the gap is half a turn */
++static int TpsSmoothStep(int diff)
++{
++    int gap = diff < 0 ? -diff : diff;
++    int step = gap <= 1024 ? gap / TPS_EASE
++                           : ( 1024 / TPS_EASE ) * rcos( gap - 1024 ) / 4096;
++    return diff < 0 ? -step : step;
++}
++
++/* the follow's name at the top of the screen, in the game's font */
++static void TpsShowLabel(void)
++{
++    const char *name = tps_follow_names[vita_camera_follow - 1];
++    const char *c;
++    int         width = 0;
++
++    for (c = name; *c; c++)
++    {
++        width += *c == ' ' ? 4 : 9; /* menu/radio.c _menu_number_draw_string2 */
++    }
++    MENU_Locate(160 - width / 2, 36, 0x10);
++    MENU_Color(200, 200, 200);
++    MENU_Printf("%s", name);
++    MENU_Locate(161 - width / 2, 37, 0x10); /* its shadow, drawn under it */
++    MENU_Color(1, 1, 1);
++    MENU_Printf("%s", name);
++}
++
++static void VitaTpsCamera(void)
++{
++    SVECTOR rot, dir, want, hit, eye;
++    int     sx, sy, lx, ly, track, len, diff, step, speed, origin, manual;
++    int     facing, mode, moving;
++
++    if (GV_PauseLevel != 0)
++    {
++        vita_camera_toggle = 0;
++        return; /* menus: Act leaves the last view as it is */
++    }
++    mode = TpsMode();
++    if (mode != TPS_ON)
++    {
++        vita_camera_toggle = 0; /* only while the camera is behind Snake */
++        if (tps_active)
++        {
++            tps_active = 0;
++            /* the wall-hugging view: when Snake leaves the wall, the camera
++               comes back where it was rather than behind his back */
++            tps_resume = mode == TPS_WALL;
++            if (mode == TPS_OFF)
++            {
++                sub_8002ED68(0); /* the pad origin of the stage's camera */
++            }
++        }
++        if (mode == TPS_WALL && tps_resume)
++        {
++            /* Snake stays against the wall while the stick pushes him into it
++               (sna_init.c: dword_800ABBC4). The stage's camera sets its own
++               frame every frame, in which the stick held may point elsewhere:
++               he would leave the wall, the third-person camera would come back
++               with its frame, he would go back to the wall... Its frame is
++               kept until he leaves the wall, as the game's corner view does
++               (GM_CheckBehindCamera keeps the pad origin). */
++            GV_OriginPadSystem(tps_origin);
++        }
++        return;
++    }
++
++    if (vita_camera_follow < 1 || vita_camera_follow > TPS_FOLLOWS)
++    {
++        vita_camera_follow = 1;
++    }
++    while (vita_camera_toggle > 0)
++    {
++        vita_camera_toggle--;
++        vita_camera_follow = vita_camera_follow % TPS_FOLLOWS + 1;
++        tps_label = TPS_LABEL_FRAMES;
++        tps_swing = 0;
++        printf("[camera] follow %d\n", vita_camera_follow);
++    }
++
++    eye = GM_SnakeCamera.position;
++    eye.vy += TPS_HEIGHT;
++    facing = GM_SnakeCamera.rotate2.vy & 0xFFF;
++    if (!tps_active)
++    {
++        if (!tps_resume)
++        {
++            tps_yaw = facing; /* behind Snake */
++            tps_pitch = TPS_PITCH;
++        }
++        tps_resume = 0;
++        tps_track = TPS_TRACK;
++        tps_target = eye;
++        tps_moved = 0;
++        tps_still = 0;
++        tps_swing = 0;
++    }
++
++    /* the player's own turning, at the chosen speed (60, 100, 150, 200 %) */
++    speed = vita_camera_speed <= 1 ? 60 : vita_camera_speed == 3 ? 150
++          : vita_camera_speed >= 4 ? 200 : 100;
++    Vita_RightStick(&sx, &sy);
++    manual = -sx * speed / 300; /* stick right: the view turns right */
++    tps_yaw = (tps_yaw + manual) & 0xFFF;
++    tps_pitch = camera_clamp(tps_pitch + sy * speed / 800, TPS_PITCH_MIN, TPS_PITCH_MAX);
++
++    moving = (GM_PlayerStatus & PLAYER_MOVE) != 0;
++    diff = GV_DiffDirS(tps_yaw, facing);
++    if (vita_camera_follow <= 2)
++    {
++        /* classic, and the same without its limit */
++        if (sx == 0 && moving &&
++            (vita_camera_follow == 2 || (diff > -TPS_LIMIT && diff < TPS_LIMIT)))
++        {
++            tps_yaw = (tps_yaw + diff / TPS_EASE) & 0xFFF;
++        }
++    }
++    else
++    {
++        step = moving ? TpsSmoothStep(diff) : 0;
++        if ((step > 0 && manual < 0) || (step < 0 && manual > 0))
++        {
++            step = 0; /* never against the player's own turning */
++        }
++        /* a stop facing the camera (after turning back): swing behind Snake,
++           once, unless the player turns the camera himself */
++        Vita_LeftInput(&lx, &ly);
++        if (lx != 0 || ly != 0)
++        {
++            tps_moved = 1;
++            tps_still = 0;
++            tps_swing = 0;
++        }
++        else if (tps_moved && ++tps_still >= TPS_STOP_FRAMES)
++        {
++            tps_moved = 0;
++            tps_swing = vita_camera_follow == 3 &&
++                        (diff >= TPS_FACING_BACK || diff <= -TPS_FACING_BACK);
++        }
++        if (sx != 0)
++        {
++            tps_swing = 0;
++        }
++        if (tps_swing)
++        {
++            step = diff / TPS_SWING;
++            tps_swing = step != 0;
++        }
++        tps_yaw = (tps_yaw + step) & 0xFFF;
++    }
++    origin = tps_yaw + 2048; /* as the rotating cameras do (sub_8002ED68) */
++    GV_NearExp2V(&tps_target, &eye, 3);
++
++    rot.vx = tps_pitch;
++    rot.vy = tps_yaw;
++    rot.vz = 0;
++    track = TPS_TRACK;
++    GV_DirVec3(&rot, track, &dir);
++    SaturatedSub(&tps_target, &dir, &want);
++    if (HZD_OnlineHazardCheck(GM_PlayerControl->map->hzd, &tps_target, &want, HZD_CHK_ALL,
++                              HZD_SEG_NO_PLAYER))
++    {
++        HZD_GetOnlinePoint(&hit);
++        GV_SubVec3(&hit, &tps_target, &hit);
++        len = GV_VecLen3(&hit) - TPS_WALL_GAP;
++        track = len < TPS_NEAR ? TPS_NEAR : len;
++    }
++    /* a wall closes in at once, the camera backs off gently */
++    tps_track = track < tps_track ? track : GV_NearExp4(tps_track, track);
++
++    GV_DirVec3(&rot, tps_track, &dir);
++    SaturatedSub(&tps_target, &dir, &gUnkCameraStruct2_800B7868.position);
++    gUnkCameraStruct2_800B7868.target = tps_target;
++    gUnkCameraStruct2_800B7868.rotate = rot;
++    gUnkCameraStruct2_800B7868.track = tps_track;
++    tps_origin = origin & 0xFFF;
++    GV_OriginPadSystem(origin);
++    tps_active = 1;
++    if (tps_label > 0)
++    {
++        tps_label--;
++        TpsShowLabel();
++    }
++}
++#endif
++
+ static void Act(GV_ACT *work)
+ {
+     int changed;
+@@ -960,6 +1233,9 @@ static void Act(GV_ACT *work)
+             camera_act_helper4_8002F78C();
+         }
+ 
++#ifdef __vita__
++        VitaTpsCamera();
++#endif
+         DG_MakeCameraMatrix(DG_Chanl(0),
+             &gUnkCameraStruct2_800B7868.position,
+             &gUnkCameraStruct2_800B7868.target,
+diff --git a/source/game/gamed.c b/source/game/gamed.c
+index 53871f6..4d2f767 100644
+--- a/source/game/gamed.c
++++ b/source/game/gamed.c
+@@ -421,6 +421,31 @@ static void Act(Work *work)
+ 
+ #ifdef MGS_NATIVE
+         MgsBonusItemsApply(GM_GetArea(0));
++#endif
++#ifdef __vita__
++        {
++            /* --vita-stealth (vita_main.c), for tests: the stealth camouflage
++               in the inventory at every area, a loaded game included (the
++               bonus items above only come with a new game) */
++            extern int vita_stealth;
++            short     *stealth = &GM_Items[IT_Stealth];
++            int        i, disabled = 0;
++
++            if (vita_stealth && (*stealth == -1 || *stealth == 0))
++            {
++                for (i = 0; i < IT_Max; i++)
++                {
++                    disabled |= GM_Items[i] < -1; /* the equipment taken away */
++                }
++                for (i = 0; i < WP_Max; i++)
++                {
++                    disabled |= GM_Weapons[i] < -1;
++                }
++                *stealth = (short)(1 | (disabled ? IT_TYPE_DISABLED : 0));
++                GCL_SaveLinkVar(stealth);
++                printf("[vita] stealth camouflage given (--vita-stealth)\n");
++            }
++        }
+ #endif
+         if ((GM_LoadRequest & 0x10) != 0)
+         {
+diff --git a/source/game/motion.c b/source/game/motion.c
+index 2ce17e2..559f744 100644
+--- a/source/game/motion.c
++++ b/source/game/motion.c
+@@ -426,7 +426,7 @@ STATIC void InflateKeyframe(MOTION_SEGMENT *m_seg)
+     shiftLeft = m_seg->x_size;
+     m_seg->interp = dword_8009DE1C[m_seg->field_1A];
+     val = (unsigned int)(field_14[0] + (field_14[1] << 16)) >> shiftRight & ((1 << shiftLeft) - 1);
+-    if (val & 1 << (shiftLeft - 1))
++    if (val & 1u << ((shiftLeft - 1) & 31)) /* MIPS sllv: count & 31 (size 0) */
+     {
+         val |= ~((1 << shiftLeft) - 1);
+     }
+@@ -441,7 +441,7 @@ STATIC void InflateKeyframe(MOTION_SEGMENT *m_seg)
+ 
+     shiftLeft = m_seg->y_size;
+     val = (unsigned int)(field_14[0] + (field_14[1] << 16)) >> shiftRight & ((1 << shiftLeft) - 1);
+-    if (val & 1 << (shiftLeft - 1))
++    if (val & 1u << ((shiftLeft - 1) & 31)) /* MIPS sllv: count & 31 (size 0) */
+     {
+         val |= ~((1 << shiftLeft) - 1);
+     }
+@@ -456,7 +456,7 @@ STATIC void InflateKeyframe(MOTION_SEGMENT *m_seg)
+ 
+     shiftLeft = m_seg->z_size;
+     val = (unsigned int)(field_14[0] + (field_14[1] << 16)) >> shiftRight & ((1 << shiftLeft) - 1);
+-    if (val & 1 << (shiftLeft - 1))
++    if (val & 1u << ((shiftLeft - 1) & 31)) /* MIPS sllv: count & 31 (size 0) */
+     {
+         val |= ~((1 << shiftLeft) - 1);
+     }
+@@ -570,7 +570,7 @@ int GM_PlayAction(MOTION_CONTROL *m_ctrl)
+                                 \
+     v &= ((1 << y) - 1);        \
+                                 \
+-    if (v & (1 << (y - 1)))     \
++    if (v & (1u << ((y - 1) & 31))) /* MIPS sllv: count & 31 */ \
+     {                           \
+         v |= ~((1 << y) - 1);   \
+     }                           \
+diff --git a/source/game/script.c b/source/game/script.c
+index 628d3b0..db70450 100644
+--- a/source/game/script.c
++++ b/source/game/script.c
+@@ -757,7 +757,9 @@ static int SystemCmd(char *top)
+ 
+     int i, proc;
+ 
+-    for (i = 0; i <= (int)sizeof(options); i++)
++    /* the PS1 loop ran once more, on the byte after the array (padding, no
++       option matches it); GCC treats that read as undefined (Vita) */
++    for (i = 0; i < (int)sizeof(options); i++)
+     {
+         if (GCL_GetOption(options[i]))
+         {
+diff --git a/source/libdg/trans.c b/source/libdg/trans.c
+index e71e1af..36b7f2b 100644
+--- a/source/libdg/trans.c
++++ b/source/libdg/trans.c
+@@ -91,7 +91,8 @@ STATIC unsigned int DG_WriteObjVerticesIndirect( unsigned int vidx, POLY_GT4 *pa
+         MgsTextureCorrectionCopy(pack_ptr, projected);
+ #endif
+         pack_ptr += 3;
+-        vidx = ( vidx << ( t6 - a3 ) ) | ( vidx >> a3 );
++        /* MIPS sllv/srlv: counts & 31 (a3 reaches 32 on the last pass) */
++        vidx = ( vidx << ( ( t6 - a3 ) & 31 ) ) | ( vidx >> ( a3 & 31 ) );
+         a3 = a3 + 8;
+     }
+ 
+diff --git a/source/menu/datasave.c b/source/menu/datasave.c
+index aa57dac..4ba8982 100644
+--- a/source/menu/datasave.c
++++ b/source/menu/datasave.c
+@@ -936,7 +936,9 @@ STATIC void menu_radio_do_file_mode_helper2_8004A87C(int idx, int param_2, int p
+     pElem = &stru_800ABB7C->field_0_array[idx];
+ 
+     // Callers call this function with: idx2 = -1 ... 4
+-    pUnk->field_4 = dword_8009EBBC[idx2];
++    // (-1 read the word before the table on the PS1; the element is then
++    // disabled below, so the value is unused: not read here (Vita))
++    pUnk->field_4 = (idx2 >= 0) ? dword_8009EBBC[idx2] : NULL;
+ 
+     pElem->field_8_pFn = menu_radio_do_file_mode_helper2_helper_8004A4C4;
+     pElem->field_C_unk1 = (RadioFileModeUnk1 *)pUnk; // TODO: Fix cast
+diff --git a/source/menu/item.c b/source/menu/item.c
+index 933e3d0..a87dead 100644
+--- a/source/menu/item.c
++++ b/source/menu/item.c
+@@ -332,7 +332,7 @@ int is_disable_item(int item)
+         }
+     }
+ 
+-    bit = 1 << item;
++    bit = (int)(1u << (item & 31)); /* MIPS sllv: count & 31 (item -1 is bit 31) */
+     // If the items are explicitly disabled (e.g from gcl command MENU)
+     return (GM_DisableItem & bit) != 0;
+ }
+diff --git a/source/menu/radar.c b/source/menu/radar.c
+index b6f4876..e77f6d4 100644
+--- a/source/menu/radar.c
++++ b/source/menu/radar.c
+@@ -10,6 +10,7 @@
+ #ifdef MGS_NATIVE
+ #include <psyz/gte.h>
+ #include "mgs_radar.h"
++#include "mgs_video.h"
+ #endif
+ 
+ // getScratchAddr() but cast as a pointer to the specified type.
+@@ -1145,6 +1146,14 @@ void draw_radar(MenuWork *work, u_long *ot)
+     else if (alertMode == ALERT_OFF && (GM_GameStatus & (STATE_CHAFF | STATE_JAMMING)))
+         frame.mode = MGS_RADAR_JAMMING;
+     MgsRadarPresent(frame);
++    {
++        /* added first, drawn last: the HUD's own transform again (see the
++           end of this function) */
++        DR_TPAGE *hud;
++        NEW_PRIM(hud, work);
++        MgsVideoSetDrawMode(hud, MGS_VIDEO_HUD);
++        addPrim(ot, hud);
++    }
+ #endif
+     draw_radar_frame(work, ot);
+     addPrim(ot, &work->radar.org_env[GV_Clock]);
+@@ -1256,6 +1265,16 @@ void draw_radar(MenuWork *work, u_long *ot)
+     }
+ 
+     addPrim(ot, &work->radar.dr_env[GV_Clock]);
++#ifdef MGS_NATIVE
++    {
++        /* added last, drawn first: on a 16:9 screen the radar keeps to the
++           right edge, scaled like the rest of the HUD (mgs_video.c) */
++        DR_TPAGE *right;
++        NEW_PRIM(right, work);
++        MgsVideoSetDrawMode(right, MGS_VIDEO_HUD_RIGHT);
++        addPrim(ot, right);
++    }
++#endif
+ }
+ 
+ #ifdef MGS_NATIVE
+diff --git a/source/menu/radio.c b/source/menu/radio.c
+index b5fac31..96aa0e1 100644
+--- a/source/menu/radio.c
++++ b/source/menu/radio.c
+@@ -32,6 +32,26 @@ static int ReiCodecTurboHeld(unsigned short status, int flags)
+ }
+ #endif
+ 
++#ifdef __vita__
++/* Test hook (--vita-test-codec-skip, re-vita/src/vita_main.c): one Codec skip
++ * while the line's voice stream is requested but not started (stream state 1
++ * or 2: NewStream done, StartStream not yet), the window of the frozen Codec
++ * reported on 2026-12-10. Diagnostics only. */
++extern int vita_test_codec_skip;
++static int VitaTestCodecSkip(void)
++{
++    int status;
++    if (!vita_test_codec_skip)
++        return 0;
++    status = GM_StreamStatus();
++    if (status != 0 && status != 1)
++        return 0;
++    vita_test_codec_skip = 0;
++    printf("[test] Codec skip in stream state %d\n", status + 1);
++    return 1;
++}
++#endif
++
+ #ifdef MGS_GODOT_SCENE
+ #include "mgs_godot_codec.h"
+ #include "mgs_godot_codec_actions.h"
+@@ -1378,6 +1398,9 @@ skip_fading:
+             if (!(pCharaStruct2->field_18 & 1) && (CODEC_IS(MGS_CODEC_SKIP) || (pPad->release & PAD_CROSS)
+ #ifdef MGS_NATIVE
+                 || ReiCodecTurboHeld(pPad->status, pCharaStruct2->field_18)
++#endif
++#ifdef __vita__
++                || VitaTestCodecSkip()
+ #endif
+                 ))
+             {
+diff --git a/source/menu/weapon.c b/source/menu/weapon.c
+index 945c1c7..a7aacc4 100644
+--- a/source/menu/weapon.c
++++ b/source/menu/weapon.c
+@@ -952,7 +952,8 @@ int menu_weapon_isWeaponDisabled_8003DF30(int weaponId)
+         return TRUE;
+     }
+ 
+-    return (GM_DisableWeapon & (1 << weaponId)) > 0;
++    /* MIPS sllv: count & 31 (weaponId -1 tests bit 31) */
++    return (GM_DisableWeapon & (int)(1u << (weaponId & 31))) > 0;
+ }
+ 
+ // Also see dword_8009E3E4, dword_8009E444.
+diff --git a/source/overlays/s14e/animal/zako14/override.c b/source/overlays/s14e/animal/zako14/override.c
+index 84f10dd..e92ff74 100644
+--- a/source/overlays/s14e/animal/zako14/override.c
++++ b/source/overlays/s14e/animal/zako14/override.c
+@@ -168,7 +168,8 @@ void s14e_800C9DE8(Work *work, int time)
+     }
+ }
+ 
+-static void s14e_800C9FC0(Work *work)
++/* not static: native.h declares it extern, which only MSVC lets slide */
++void s14e_800C9FC0(Work *work)
+ {
+     MATRIX world;
+ 
+diff --git a/source/takabe/wt_area.c b/source/takabe/wt_area.c
+index 546dc0f..a5d28cd 100644
+--- a/source/takabe/wt_area.c
++++ b/source/takabe/wt_area.c
+@@ -147,7 +147,8 @@ static void Act( Work *work )
+         }
+         else
+         {
+-            snake_pos.vy = GM_PlayerBody->objs->objs[6].world.m[3][3];
++            /* m[3][3] in the PS1 source: past m, the low half of t[1] (Vita) */
++            snake_pos.vy = GM_PlayerBody->objs->objs[6].world.t[1];
+         }
+     }
+ 

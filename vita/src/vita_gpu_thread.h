@@ -1,0 +1,28 @@
+/* GPU thread of the Vita port: see vita_gpu_thread.c. */
+#ifndef VITA_GPU_THREAD_H
+#define VITA_GPU_THREAD_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* installs the hooks into PSY-Z's GPU queue; the thread starts on first use,
+ * from the game thread, after the renderer's initialisation */
+void Vita_GpuThreadInstall(void);
+
+/* true when the caller is on the game thread and the GPU thread owns the
+ * renderer: the caller forwards instead of running (starts the thread) */
+bool Vita_GpuThreadForward(void);
+
+/* runs fn(copy of the size bytes at arg) on the GPU thread after everything
+ * queued before; wait: return only once it ran (arg may then point to the
+ * caller's outputs). false: not forwarded, the caller runs it itself. */
+bool Vita_GpuThreadCall(void (*fn)(void* arg), const void* arg, uint32_t size, bool wait);
+
+/* VSync(0): queues the presentation fn and lets the game run at most one
+ * frame ahead of the GPU thread. false: the caller presents itself. */
+bool Vita_GpuThreadPresent(void (*fn)(void* arg));
+
+/* waits until everything queued has run (no-op without the thread) */
+void Vita_GpuThreadDrain(void);
+
+#endif

@@ -1,0 +1,32 @@
+# RE:INTEGRAL for PS Vita: launch options.
+# Copy to ux0:data/mgs/args.txt. The same options as RE:INTEGRAL's command
+# line on PC, separated by spaces or line breaks; "quotes" around a value
+# with spaces; # starts a comment until the end of the line.
+#
+# Without --disc, the port reads ux0:data/mgs/disc1.cue (and disc2.cue if it
+# exists). The .cue must contain exactly:
+#   FILE "disc1.bin" BINARY
+#     TRACK 01 MODE2/2352
+#       INDEX 01 00:00:00
+#
+# The LiveArea's "Options" item (game closed) rewrites these options itself
+# and keeps the other lines:
+# --widescreen --resolution 960x544   native 16:9 (the menu's default)
+# --resolution 960x720                original 4:3 (without --widescreen)
+# --vita-scale2            2x internal rendering instead of 3x
+# --vita-no-gpu-thread     the PS1 GPU queue on the game's core (no render thread)
+# --vita-audio-sync        reverb and final mixing on the game's core
+# --vita-audio-short       46 ms of queued sound instead of 81 (dropouts possible)
+# --vita-l2r2-rear         L2/R2 on the rear touchpad (default: front screen edges)
+# --vita-camera-tps        EXPERIMENTAL: a camera behind Snake, turned with the right stick
+# --vita-camera-speed=N    its turning speed, 1 to 4 (2: normal)
+# --vita-camera-follow=N   its follow: 1 classic, 2 no limit, 3 recentre, 4 smooth (in
+#                          game, a double tap in the middle of the front screen cycles them)
+#
+# --vita-stealth           for tests: the stealth camouflage in the inventory at every
+#                          area, a loaded game included (saving keeps it in the save)
+# --vita-selftest          self-test of the Vita layer, without the discs
+# --stage s00a             start directly at a stage (s00a: the dock)
+# --fast-loading 1         faster loading
+# --bonus-items 1          bonus items
+# --check-disc 1 ux0:data/mgs/disc1.cue   check an image without starting the game

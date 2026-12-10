@@ -1,0 +1,509 @@
+diff --git a/psyz/include/psyz/audio.h b/psyz/include/psyz/audio.h
+index 06dce77..2621bc6 100644
+--- a/psyz/include/psyz/audio.h
++++ b/psyz/include/psyz/audio.h
+@@ -84,6 +84,29 @@ typedef struct {
+ /* Empty refills measure the SDL input queue, not hardware underruns. */
+ int Psyz_AudioStats(PsyzAudioStats* stats);
+ 
++/* Vita port: the SPU in two stages. The front stage (volume sweeps, CD audio,
++ * voices, envelopes, capture, interrupts) runs in step with the game; the back
++ * stage (reverb, final mix) depends on nothing the game can read, so a host
++ * may run it later on another thread. One output frame between the two: */
++typedef struct PsyzSpuFrame {
++    int dry[2];          /* voices (after the mute) plus CD audio */
++    short reverb_in[2];  /* reverb input */
++    short main_vol[2];   /* main volume levels at this sample */
++    short reverb_vol[2]; /* reverb output volume registers at this sample */
++    short live;          /* 0: SPU not initialized, a silent frame */
++    short reserved;
++} PsyzSpuFrame;
++
++/* the front stage of num_frames samples (servicing as
++ * Psyz_SpuPullSamplesServiced does); call under the audio lock */
++void Psyz_SpuPullFramesServiced(PsyzSpuFrame* out, int num_frames,
++                                void (*service)(void));
++
++/* the back stage of frames from Psyz_SpuPullFramesServiced, every one of them
++ * and in order, into interleaved stereo; touches only the reverb state and
++ * the reverb work area, so it needs no audio lock */
++void Psyz_SpuMixFrames(const PsyzSpuFrame* in, short* out, int num_frames);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/psyz/src/platform/psyz.c b/psyz/src/platform/psyz.c
+index 0842306..6b8dcc6 100644
+--- a/psyz/src/platform/psyz.c
++++ b/psyz/src/platform/psyz.c
+@@ -14,9 +14,18 @@
+ #define PATH_SEP '/'
+ #endif
+ 
++// memory card file names may hold characters a FAT/NTFS name cannot
++#if defined(_WIN32) || defined(__vita__)
++#define PSYZ_ENCODE_CARD_NAMES
++#endif
++#ifdef __vita__
++#include <strings.h>
++#define _strnicmp strncasecmp
++#endif
++
+ static int (*adjust_path_cb)(char* dst, const char* src, int maxlen) = NULL;
+ 
+-#ifdef _WIN32
++#ifdef PSYZ_ENCODE_CARD_NAMES
+ static int encode_card_filename(char* dst, const char* src, int capacity) {
+     static const char hex[] = "0123456789ABCDEF";
+     size_t length = strlen(src);
+@@ -69,7 +78,7 @@ static void default_adjust_path(char* dst, const char* src, int maxlen) {
+             if (dst[5] == '\0' || dst[5] == '*') { // handles 'bu00:*'
+                 dst[5] = '\0';
+             }
+-#ifdef _WIN32
++#ifdef PSYZ_ENCODE_CARD_NAMES
+             else if (!encode_card_filename(dst + 5, src + 5, maxlen - 5)) {
+                 dst[0] = 0;
+             }
+diff --git a/psyz/src/platform/sdl3_common.h b/psyz/src/platform/sdl3_common.h
+index 1b8339d..1e77690 100644
+--- a/psyz/src/platform/sdl3_common.h
++++ b/psyz/src/platform/sdl3_common.h
+@@ -31,6 +31,12 @@
+ static bool PlatformBackend_SetDriverVsync(bool enable);
+ static void PlatformBackend_Present(void);
+ static void QuitPlatform(void);
++#ifdef PSYZ_PLATFORM_PAD_HOOK
++// optional host input merged into a port: buttons (PAD* bits) the SDL gamepad
++// mapping cannot express, such as a handheld's touch panels
++unsigned int Psyz_PlatformPadButtons(int port);
++int Psyz_PlatformPadPresent(int port);
++#endif
+ #ifdef PLATFORM_WEB
+ void Psyz_WebWaitForNextFrame(void);
+ #endif
+@@ -820,6 +826,9 @@ static unsigned int SinglePadRead(int id) {
+     }
+ #ifdef PSYZ_GODOT_REMOTE
+     if (id == 0) pressed |= MgsGodotButtons();
++#endif
++#ifdef PSYZ_PLATFORM_PAD_HOOK
++    pressed |= Psyz_PlatformPadButtons(id);
+ #endif
+     return pressed | PadRead_Gamepad(&gamepads[id]);
+ }
+@@ -849,6 +858,11 @@ static bool PortHasHostInput(int port) {
+     if (port == 0 && Psyz_IosTouchControlsActive()) {
+         return true;
+     }
++#endif
++#ifdef PSYZ_PLATFORM_PAD_HOOK
++    if (Psyz_PlatformPadPresent(port)) {
++        return true;
++    }
+ #endif
+     return false;
+ }
+diff --git a/psyz/src/psyz/libgpu.c b/psyz/src/psyz/libgpu.c
+index 7d9e7ff..18d43a3 100644
+--- a/psyz/src/psyz/libgpu.c
++++ b/psyz/src/psyz/libgpu.c
+@@ -1,3 +1,4 @@
++#include <stdint.h>
+ #include <psyz.h>
+ #include <libgpu.h>
+ #include "../../../decomp/src/libgpu/libgpu_private.h"
+@@ -27,6 +28,15 @@ static void GPU_write_image() { NOT_IMPLEMENTED; }
+ 
+ static void GPU_read_image() { NOT_IMPLEMENTED; }
+ 
++/* Vita port: re-vita/src/vita_gpu_thread.c may run the queue on a GPU thread;
++ * each hook returns nonzero when it took the call (kind: 1 LoadImage, 2
++ * StoreImage, 0 anything else) */
++int (*Psyz_GpuHookAddque2)(int (*exec)(u_long, u_long), u_long p1, int len, u_long p2,
++                           int kind);
++int (*Psyz_GpuHookCwb)(u32* data, s32 n);
++int (*Psyz_GpuHookCtl)(unsigned int cmd);
++int (*Psyz_GpuHookSync)(int mode, int* result);
++
+ static int queue_len = 0;
+ static u_long queue_buf[0x4000];
+ 
+@@ -155,6 +165,18 @@ static void GPU_Enqueue(u_long* packets) {
+     if (sizeof(u_long) == 4) {
+         // fast path for 32-bit systems
+         while (1) {
++#ifdef __vita__
++            /* a link the game broke while the table was drawn: the PS1 GPU
++             * would hang (MGS then resets it), the frame stops here instead
++             * of the GPU thread reading address 0 */
++            if ((uintptr_t)env < 0x01000000u) {
++                static unsigned broken;
++                if (broken++ < 8) {
++                    ERRORF("broken ordering table link %p: rest of the frame dropped", (void*)env);
++                }
++                break;
++            }
++#endif
+             if (env->len > 0) {
+                 DispatchPackets((u_long*)env->code, (int)env->len);
+             }
+@@ -211,6 +233,12 @@ static int GPU_EnqueueTrampoline(u_long p1, u_long p2) {
+     return 0;
+ }
+ 
++/* Vita port: one packet of an ordering table copied by the GPU thread hook
++ * (DrawOTag is addque2 kind 3), dispatched as GPU_Enqueue does */
++void Psyz_GpuDispatchPackets(u_long* packets, int len) {
++    DispatchPackets(packets, len);
++}
++
+ static int GPU_DataWrite(RECT* rect, u_long* data) {
+     Psyz_GpuExeque();
+     Draw_LoadImage(rect, data);
+@@ -222,6 +250,9 @@ static int GPU_DataRead(RECT* rect, u_long* data) {
+     return 0;
+ }
+ static int psyz_cwb(u32* data, s32 n) {
++    if (Psyz_GpuHookCwb && Psyz_GpuHookCwb(data, n)) {
++        return 0;
++    }
+     if (n > 0) {
+         Draw_PushPrim((u_long*)data, n);
+     }
+@@ -231,6 +262,15 @@ static int psyz_cwb(u32* data, s32 n) {
+ static int _param(int x) { return 0; }
+ static int psyz_addque2(
+     int (*exec)(u_long p1, u_long p2), u_long p1, int len, u_long p2) {
++    if (Psyz_GpuHookAddque2 &&
++        Psyz_GpuHookAddque2(
++            exec, p1, len, p2,
++            exec == (int (*)(u_long, u_long))GPU_DataWrite  ? 1
++            : exec == (int (*)(u_long, u_long))GPU_DataRead ? 2
++            : exec == (int (*)(u_long, u_long))GPU_EnqueueTrampoline ? 3
++                                                            : 0)) {
++        return 0;
++    }
+     return exec(p1, p2);
+ }
+ static int psyz_addque(
+@@ -268,6 +308,9 @@ static int psyz_clr(RECT* rect, u32 color) {
+ 
+ void Psyz_GpuDisplayCommand(unsigned int cmd) {
+     unsigned char op = (cmd >> 24) & 0x3F;
++    if (Psyz_GpuHookCtl && Psyz_GpuHookCtl(cmd)) {
++        return;
++    }
+     switch (op) {
+     case 0:
+         Draw_Reset();
+@@ -337,6 +380,10 @@ static int psyz_sync(int mode) {
+     // mode 1 process the queue and return how many elements have been queued
+     // return -1 if GPU has timed out
+     // but on PC the implementation is much simpler as it's always synced
++    int result;
++    if (Psyz_GpuHookSync && Psyz_GpuHookSync(mode, &result)) {
++        return result;
++    }
+     Psyz_GpuExeque();
+     return 0;
+ }
+diff --git a/psyz/src/psyz/psyz_spu.c b/psyz/src/psyz/psyz_spu.c
+index 9e538e0..0c338ee 100644
+--- a/psyz/src/psyz/psyz_spu.c
++++ b/psyz/src/psyz/psyz_spu.c
+@@ -53,6 +53,19 @@ static struct {
+ static atomic_uint spu_irq_latched;
+ static atomic_uint spu_irq_service_pending;
+ 
++/* Vita port: a rev_work_addr write reaches the reverb when it next runs (the
++ * reverb may run on another thread, see Psyz_SpuMixFrames) */
++#define REVERB_CUR_SET 0x80000000u
++static atomic_uint reverb_cur_request;
++
++/* Vita port: the volume sweeps that may change at the next sample (bits 0..47
++ * the voices, left then right, 48..49 the main volume). A fixed volume once
++ * applied stays as it is until its registers are written, so only the others
++ * are ticked (all 50 were ticked at every sample: a fifth of the SPU's cost) */
++#define SWEEP_MAIN 48
++#define SWEEP_ALL ((1ull << 50) - 1)
++static unsigned long long sweep_dirty = SWEEP_ALL;
++
+ static void deliver_spu_irq(void) {
+     if (atomic_load(&spu_irq_latched)) {
+         Psyz_KernelInterrupt(9);
+@@ -75,6 +88,7 @@ void Psyz_SpuInit(void) {
+     if (spu.initialized)
+         return;
+     memset(&spu, 0, sizeof(spu));
++    sweep_dirty = SWEEP_ALL;
+     spu.initialized = 1;
+     INFOF("SPU emulation initialized");
+ }
+@@ -82,6 +96,7 @@ void Psyz_SpuInit(void) {
+ static void spu_reset(void) {
+     atomic_store(&spu_irq_latched, 0);
+     atomic_store(&spu_irq_service_pending, 0);
++    atomic_store(&reverb_cur_request, 0);
+     _spu_RXX->rxx.spustat = 0;
+     _spu_RXX->rxx.main_vol.left = _spu_RXX->rxx.main_vol.right = 0;
+     _spu_RXX->rxx.main_volx.left = _spu_RXX->rxx.main_volx.right = 0;
+@@ -91,6 +106,7 @@ static void spu_reset(void) {
+         _spu_RXX->rxx.voice[v].volume.right = 0;
+     }
+     memset(&spu, 0, sizeof(spu));
++    sweep_dirty = SWEEP_ALL;
+ }
+ 
+ static void spu_reset_hot(void) {
+@@ -175,14 +191,17 @@ static void write_spu_register(unsigned int reg_offset, unsigned short value) {
+     _spu_RXX->raw[reg_offset >> 1] = value;
+     if (reg_offset < 0x180 && (reg_offset & 15) < 4) {
+         spu.voice_volume[reg_offset >> 4][(reg_offset >> 1) & 1].counter = 0;
++        sweep_dirty |= 1ull << ((reg_offset >> 4) * 2 + ((reg_offset >> 1) & 1));
+     } else if (reg_offset < 0x180 && (reg_offset & 15) == 8) {
+         spu.voice[reg_offset >> 4].adsr_lo = value;
+     } else if (reg_offset < 0x180 && (reg_offset & 15) == 10) {
+         spu.voice[reg_offset >> 4].adsr_hi = value;
+     } else if (reg_offset == 0x180 || reg_offset == 0x182) {
+         spu.main_volume[(reg_offset >> 1) & 1].counter = 0;
++        sweep_dirty |= 1ull << (SWEEP_MAIN + ((reg_offset >> 1) & 1));
+     } else if (reg_offset == 0x1B8 || reg_offset == 0x1BA) {
+         spu.main_volume[(reg_offset >> 1) & 1].level = (short)value;
++        sweep_dirty |= 1ull << (SWEEP_MAIN + ((reg_offset >> 1) & 1));
+     }
+     // MSVC's C-mode offsetof is not an integer constant expression, so it
+     // cannot appear in a case label. Use an if-chain instead.
+@@ -211,7 +230,8 @@ static void write_spu_register(unsigned int reg_offset, unsigned short value) {
+     } else if (reg_offset == offsetof(SPU_RXX, trans_addr)) {
+         Psyz_SpuSetTransferAddr((unsigned)value << 3);
+     } else if (reg_offset == offsetof(SPU_RXX, rev_work_addr)) {
+-        spu.reverb_cur = ((unsigned)value << 3) & 0x7FFFF;
++        atomic_store(&reverb_cur_request,
++                     REVERB_CUR_SET | (((unsigned)value << 3) & 0x7FFFF));
+     } else if (reg_offset == offsetof(SPU_RXX, trans_fifo)) {
+         Psyz_SpuFifoWrite(value);
+     }
+@@ -263,6 +283,11 @@ static void write_capture(unsigned int idx, short val) {
+ }
+ 
+ static void sweep_tick(SpuVolumeSweep* sweep, unsigned short control) {
++    /* fixed volume already applied: nothing to do (the common case, and this
++     * runs 50 times per sample) */
++    if (!(control & 0x8000) && sweep->counter == 0 &&
++        sweep->level == (short)(control << 1))
++        return;
+     unsigned shift = (control >> 2) & 31;
+     unsigned increment = 0x8000u >> (shift > 11 ? shift - 11 : 0);
+     int decreasing = !!(control & 0x2000);
+@@ -302,12 +327,32 @@ static void sweep_tick(SpuVolumeSweep* sweep, unsigned short control) {
+ }
+ 
+ static void volume_tick(SPU_RXX* rxx) {
+-    for (int v = 0; v < PSYZ_SPU_NUM_VOICES; ++v) {
+-        sweep_tick(&spu.voice_volume[v][0], rxx->voice[v].volume.left);
+-        sweep_tick(&spu.voice_volume[v][1], rxx->voice[v].volume.right);
++    unsigned long long pending = sweep_dirty;
++    while (pending) {
++        unsigned i;
++        SpuVolumeSweep* sweep;
++        unsigned short control;
++#if defined(__GNUC__) || defined(__clang__)
++        i = (unsigned)__builtin_ctzll(pending);
++#else
++        for (i = 0; !(pending & (1ull << i)); ++i)
++            ;
++#endif
++        pending &= pending - 1;
++        if (i < SWEEP_MAIN) {
++            sweep = &spu.voice_volume[i >> 1][i & 1];
++            control = (i & 1) ? rxx->voice[i >> 1].volume.right
++                              : rxx->voice[i >> 1].volume.left;
++        } else {
++            sweep = &spu.main_volume[i - SWEEP_MAIN];
++            control = (i & 1) ? rxx->main_vol.right : rxx->main_vol.left;
++        }
++        sweep_tick(sweep, control);
++        // settled: sweep_tick has nothing to do until a register write
++        if (!(control & 0x8000) && sweep->counter == 0 &&
++            sweep->level == (short)(control << 1))
++            sweep_dirty &= ~(1ull << i);
+     }
+-    sweep_tick(&spu.main_volume[0], rxx->main_vol.left);
+-    sweep_tick(&spu.main_volume[1], rxx->main_vol.right);
+     rxx->main_volx.left = (short)spu.main_volume[0].level;
+     rxx->main_volx.right = (short)spu.main_volume[1].level;
+ }
+@@ -348,6 +393,11 @@ static int reverb_mul(int sample, u16 coefficient) {
+ static void reverb_process_22050(
+     int input_left, int input_right, short output[2]) {
+     SPU_RXX* r = (SPU_RXX*)&_spu_RXX->rxx;
++    if (atomic_load_explicit(&reverb_cur_request, memory_order_relaxed)) {
++        unsigned request = atomic_exchange(&reverb_cur_request, 0);
++        if (request & REVERB_CUR_SET)
++            spu.reverb_cur = request & 0x7FFFF;
++    }
+     const int input[2] = {input_left, input_right};
+     const u16 same_src[2] = {r->dLSAME, r->dRSAME};
+     const u16 diff_src[2] = {r->dRDIFF, r->dLDIFF};
+@@ -443,21 +493,31 @@ static void read_cd_frame(int* left, int* right) {
+     }
+ }
+ 
+-// generate one frame at 44100hz with voices mix, cd playback and volume control
+-static void spu_tick(short* out) {
++/* profiling only (Vita port, "spu N" debug command): parts of the mixer to
++ * skip -- 1 reverb, 2 capture, 4 voices, 8 volume sweeps, 16 CD audio */
++int Psyz_SpuDebugSkip;
++
++/* Vita port: one sample in two stages (see PsyzSpuFrame). Back to back, as
++ * spu_tick runs them, they compute what the single stage did: the sums are
++ * the same integers added in another order, and each stage reads the
++ * registers it needs as of this sample. */
++static void spu_front(PsyzSpuFrame* frame) {
+     SPU_RXX* rxx = (SPU_RXX*)&_spu_RXX->rxx;
+     unsigned short spucnt = rxx->spucnt;
+     int left_sum = 0, right_sum = 0;
+     int reverb_input_left = 0, reverb_input_right = 0;
+-    int reverb_output[2];
+     int cd_left, cd_right;
+-    volume_tick(rxx);
+-    read_cd_frame(&cd_left, &cd_right);
++    if (!(Psyz_SpuDebugSkip & 8))
++        volume_tick(rxx);
++    if (!(Psyz_SpuDebugSkip & 16))
++        read_cd_frame(&cd_left, &cd_right);
++    else
++        cd_left = cd_right = 0;
+ 
+     // decode+resample, scale volume by ADSR envelope, then mix voices
+     short v1_sample = 0, v3_sample = 0;
+     for (int v = 0; v < PSYZ_SPU_NUM_VOICES; v++) {
+-        if (!spu.voice[v].active)
++        if (!spu.voice[v].active || (Psyz_SpuDebugSkip & 4))
+             continue;
+         short s = spu_voice_step(&spu.voice[v], rxx->voice[v].pitch, spu.ram);
+         spu_voice_envelope_step(&spu.voice[v]);
+@@ -490,25 +550,31 @@ static void spu_tick(short* out) {
+         reverb_input_left = reverb_input_right = 0;
+     }
+ 
+-    reverb_tick(
+-        clamp16(reverb_input_left), clamp16(reverb_input_right), reverb_output);
+-    left_sum += reverb_mul(reverb_output[0], rxx->rev_vol.left);
+-    right_sum += reverb_mul(reverb_output[1], rxx->rev_vol.right);
+-
+     // Mix CD audio per SPUCNT and cd_vol registers.
+     if (spucnt & SPU_CTRL_MASK_CD_AUDIO_ENABLE) {
+         left_sum += (cd_left * rxx->cd_vol.left) >> 15;
+         right_sum += (cd_right * rxx->cd_vol.right) >> 15;
+     }
+ 
+-    out[0] = clamp16(((long long)left_sum * spu.main_volume[0].level) >> 15);
+-    out[1] = clamp16(((long long)right_sum * spu.main_volume[1].level) >> 15);
++    // the reverb and the final mix happen in the back stage
++    frame->dry[0] = left_sum;
++    frame->dry[1] = right_sum;
++    frame->reverb_in[0] = clamp16(reverb_input_left);
++    frame->reverb_in[1] = clamp16(reverb_input_right);
++    frame->main_vol[0] = (short)spu.main_volume[0].level;
++    frame->main_vol[1] = (short)spu.main_volume[1].level;
++    frame->reverb_vol[0] = (short)rxx->rev_vol.left;
++    frame->reverb_vol[1] = (short)rxx->rev_vol.right;
++    frame->live = 1;
++    frame->reserved = 0;
+ 
+     // Capture buffers back to SPU RAM, as per real hardware
+-    write_capture(0, (short)cd_left);
+-    write_capture(1, (short)cd_right);
+-    write_capture(2, v1_sample);
+-    write_capture(3, v3_sample);
++    if (!(Psyz_SpuDebugSkip & 2)) {
++        write_capture(0, (short)cd_left);
++        write_capture(1, (short)cd_right);
++        write_capture(2, v1_sample);
++        write_capture(3, v3_sample);
++    }
+ 
+     // SPUSTAT bit 11 flips when capture_pos crosses 0x200
+     unsigned prev_pos = spu.capture_pos;
+@@ -518,6 +584,26 @@ static void spu_tick(short* out) {
+     }
+ }
+ 
++static void spu_back(const PsyzSpuFrame* frame, short* out) {
++    int left_sum = frame->dry[0], right_sum = frame->dry[1];
++    int reverb_output[2];
++    if (!(Psyz_SpuDebugSkip & 1))
++        reverb_tick(frame->reverb_in[0], frame->reverb_in[1], reverb_output);
++    else
++        reverb_output[0] = reverb_output[1] = 0;
++    left_sum += reverb_mul(reverb_output[0], (u16)frame->reverb_vol[0]);
++    right_sum += reverb_mul(reverb_output[1], (u16)frame->reverb_vol[1]);
++    out[0] = clamp16(((long long)left_sum * frame->main_vol[0]) >> 15);
++    out[1] = clamp16(((long long)right_sum * frame->main_vol[1]) >> 15);
++}
++
++// generate one frame at 44100hz with voices mix, cd playback and volume control
++static void spu_tick(short* out) {
++    PsyzSpuFrame frame;
++    spu_front(&frame);
++    spu_back(&frame, out);
++}
++
+ void Psyz_SpuPullSamples(short* out, int num_frames) {
+     if (!spu.initialized) {
+         memset(out, 0, num_frames * 2 * sizeof(short));
+@@ -529,7 +615,10 @@ void Psyz_SpuPullSamples(short* out, int num_frames) {
+ }
+ 
+ static void service_spu_irq(void (*service)(void)) {
+-    if (atomic_exchange(&spu_irq_service_pending, 0)) {
++    /* a plain load first: the exchange (a locked read-modify-write) runs per
++     * sample otherwise */
++    if (atomic_load_explicit(&spu_irq_service_pending, memory_order_relaxed) &&
++        atomic_exchange(&spu_irq_service_pending, 0)) {
+         Psyz_KernelPoll();
+         if (service) {
+             service();
+@@ -559,3 +648,40 @@ void Psyz_SpuPullSamplesServiced(short* out, int num_frames,
+         service_spu_irq(service);
+     }
+ }
++
++/* Vita port: Psyz_SpuPullSamplesServiced up to the front stage; the frames
++ * are finished by Psyz_SpuMixFrames, possibly later on another thread */
++void Psyz_SpuPullFramesServiced(PsyzSpuFrame* out, int num_frames,
++                                void (*service)(void)) {
++    if (!spu.initialized && !Psyz_ClockDeterministic()) {
++        memset(out, 0, num_frames * sizeof(*out));
++        return;
++    }
++    service_spu_irq(service);
++    for (int i = 0; i < num_frames; i++) {
++        if (Psyz_ClockAdvanceAudioSample()) {
++            Psyz_KernelPoll();
++            if (service) {
++                service();
++            }
++        }
++        if (spu.initialized) {
++            spu_front(&out[i]);
++        } else {
++            memset(&out[i], 0, sizeof(out[i]));
++        }
++        service_spu_irq(service);
++    }
++}
++
++/* Vita port: the back stage (reverb, final mix). It touches only the reverb
++ * state and the reverb work area (whose interrupt checks are thread-safe). */
++void Psyz_SpuMixFrames(const PsyzSpuFrame* in, short* out, int num_frames) {
++    for (int i = 0; i < num_frames; i++) {
++        if (in[i].live) {
++            spu_back(&in[i], &out[i * 2]);
++        } else {
++            out[i * 2] = out[i * 2 + 1] = 0;
++        }
++    }
++}
