@@ -61,9 +61,12 @@ mixing and latency, L2/R2 placement and the camera. The choices are saved to
 The PlayStation layout on the Vita's buttons, L1/R1 on the shoulder buttons.
 
 - **L2/R2:** hold a thumb on the left quarter of the front screen for L2 (the
-  item window) or on the right quarter for R2 (the weapon window); slide that
-  thumb to browse the window. The Options menu can move them to the rear
-  touchpad (left half L2, right half R2).
+  item window) or on the right quarter for R2 (the weapon window); browse the
+  window with the other stick (the right one for L2, the left one for R2) or
+  by sliding that thumb. Touches that start on the very edges of the screen
+  are ignored (Options → Touch dead zone), so a thumb on a stick does not
+  press them. The Options menu can also move them to the rear touchpad (left
+  half L2, right half R2).
 - **Third-person camera** (experimental, Options → Camera): the right stick
   turns and tilts it. A double tap in the middle of the front screen cycles its
   follow modes: v1 classic, v2 no limit, v3 recentre, v4 smooth. The scenery was
@@ -117,7 +120,7 @@ node vita/tools/save-patches.mjs
 | `vita/patches` | Changes to mgs_reversing and PsyZ, on top of RE:INTEGRAL's |
 | `vita/sce_sys` | LiveArea images, made by `vita/tools/make-livearea.mjs` |
 | `vita/tools` | RE:INTEGRAL's source generator ported to Node, patch and image tools |
-| everything else | RE:INTEGRAL, unchanged apart from `src/mgs_video.c` (HUD anchored to the right in 16:9) |
+| everything else | RE:INTEGRAL, unchanged apart from `src/mgs_video.c` (HUD anchored to the left or right edge in 16:9) |
 
 ## Credits
 

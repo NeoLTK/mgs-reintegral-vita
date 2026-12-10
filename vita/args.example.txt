@@ -18,6 +18,8 @@
 # --vita-audio-sync        reverb and final mixing on the game's core
 # --vita-audio-short       46 ms of queued sound instead of 81 (dropouts possible)
 # --vita-l2r2-rear         L2/R2 on the rear touchpad (default: front screen edges)
+# --vita-touch-deadzone=N  front screen edges ignored for L2/R2: 0 off, 1 small (default),
+#                          2 medium, 3 large
 # --vita-camera-tps        EXPERIMENTAL: a camera behind Snake, turned with the right stick
 # --vita-camera-speed=N    its turning speed, 1 to 4 (2: normal)
 # --vita-camera-follow=N   its follow: 1 classic, 2 no limit, 3 recentre, 4 smooth (in

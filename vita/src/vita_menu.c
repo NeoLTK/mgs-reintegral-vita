@@ -41,6 +41,7 @@ enum {
     OPT_MIXER,
     OPT_LATENCY,
     OPT_TRIGGERS,
+    OPT_TOUCH_DEADZONE, /* shown only with L2/R2 on the front screen */
     OPT_CAMERA,
     OPT_CAMERA_SPEED,  /* shown only with the TPS camera */
     OPT_CAMERA_FOLLOW, /* the same */
@@ -77,8 +78,15 @@ static const Option options[OPT_COUNT] = {
       "More responsive sound (35 ms less), but dropouts on scene changes."}},
     {"CONTROLS", "L2 and R2", {"Front screen", "Rear touchpad"},
      {"Thumb on the left quarter of the screen: L2 (items), right quarter: R2 (weapons);"
-      " slide that thumb to browse the window.",
+      " browse with the other stick, or slide that thumb.",
       "Left half of the rear touchpad: L2 (items), right half: R2 (weapons)."}},
+    {NULL, "Touch dead zone", {"Off", "Small", "Medium", "Large"},
+     {"The quarters of the screen work as L2 and R2 right up to its edges.",
+      "Touches that start on the edges of the screen (3.5 mm) do nothing: a thumb on a stick"
+      " will not press L2 or R2.",
+      "Touches that start within 6.5 mm of the edges of the screen do nothing.",
+      "Touches that start within 10 mm of the edges of the screen do nothing."},
+     4, 1},
     {NULL, "Camera", {"Original", "Third person (experimental)"},
      {"The original game's cameras, fixed or following depending on the area.",
       "Experimental: a camera behind Snake, turned with the right stick. The scenery was"
@@ -111,8 +119,12 @@ static void DefaultValues(void) {
     }
 }
 
-/* the camera's settings only matter, and show, with the TPS camera */
+/* the camera's settings only matter, and show, with the TPS camera; the
+ * dead zone with L2/R2 on the front screen */
 static bool Visible(int i) {
+    if (i == OPT_TOUCH_DEADZONE) {
+        return values[OPT_TRIGGERS] == 0;
+    }
     return (i != OPT_CAMERA_SPEED && i != OPT_CAMERA_FOLLOW) || values[OPT_CAMERA] == 1;
 }
 
@@ -122,6 +134,7 @@ static const char* const menu_flags[] = {"--widescreen",        "--resolution",
                                          "--vita-scale2",       "--vita-scale3",
                                          "--vita-no-gpu-thread", "--vita-audio-sync",
                                          "--vita-audio-short",  "--vita-l2r2-rear",
+                                         "--vita-touch-deadzone=",
                                          "--vita-camera-tps",   "--vita-camera-speed=",
                                          "--vita-camera-follow=",
                                          "--vita-camera-follow-manual" /* earlier */};
@@ -224,6 +237,9 @@ static void LoadValues(void) {
                 values[OPT_LATENCY] = 1;
             } else if (TokenIs(token, n, "--vita-l2r2-rear")) {
                 values[OPT_TRIGGERS] = 1;
+            } else if (n == 23 && memcmp(token, "--vita-touch-deadzone=", 22) == 0 &&
+                       token[22] >= '0' && token[22] <= '3') {
+                values[OPT_TOUCH_DEADZONE] = token[22] - '0';
             } else if (TokenIs(token, n, "--vita-camera-tps")) {
                 values[OPT_CAMERA] = 1;
             } else if (n == 21 && memcmp(token, "--vita-camera-speed=", 20) == 0 &&
@@ -318,6 +334,9 @@ static bool SaveValues(void) {
     }
     if (values[OPT_TRIGGERS]) {
         fputs("--vita-l2r2-rear\n", f);
+    }
+    if (values[OPT_TOUCH_DEADZONE] != options[OPT_TOUCH_DEADZONE].def) {
+        fprintf(f, "--vita-touch-deadzone=%d\n", values[OPT_TOUCH_DEADZONE]);
     }
     if (values[OPT_CAMERA]) {
         fputs("--vita-camera-tps\n", f);
@@ -811,7 +830,7 @@ static int Wrap(int x, int y, int max_w, int line_h, const char* s, uint32_t rgb
 #define LIST_W 832
 #define LIST_Y 76
 #define SECTION_H 21
-#define ROW_H 29
+#define ROW_H 26 /* ten rows above the help box: the camera and touch settings shown */
 #define HELP_Y 424
 #define HELP_H 52
 #define HELP_LINE 22
@@ -934,14 +953,14 @@ static void Draw(void) {
             FillRound(LIST_X, y + 1, LIST_W, ROW_H - 4, 7, C_ACCENT, 30);
             FillRound(LIST_X + 6, y + 7, 4, ROW_H - 18, 2, C_ACCENT, 255);
         }
-        DrawText(LIST_X + 24, y + 21, o->label, sel ? C_TEXT : C_TEXT_SOFT, FACE_REGULAR,
+        DrawText(LIST_X + 24, y + ROW_H - 7, o->label, sel ? C_TEXT : C_TEXT_SOFT, FACE_REGULAR,
                  FS_ROW);
         vw = TextWidth(o->values[values[i]], face, FS_ROW);
         vx = LIST_X + LIST_W - 46 - vw;
-        DrawText(vx, y + 21, o->values[values[i]], sel ? C_ACCENT : C_TEXT, face, FS_ROW);
+        DrawText(vx, y + ROW_H - 7, o->values[values[i]], sel ? C_ACCENT : C_TEXT, face, FS_ROW);
         if (sel) {
-            DrawChevron(vx - 18, y + 13, -1);
-            DrawChevron(LIST_X + LIST_W - 26, y + 13, 1);
+            DrawChevron(vx - 18, y + ROW_H / 2 - 1, -1);
+            DrawChevron(LIST_X + LIST_W - 26, y + ROW_H / 2 - 1, 1);
         }
         y += ROW_H;
     }

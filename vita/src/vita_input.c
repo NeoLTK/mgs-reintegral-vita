@@ -7,11 +7,17 @@
  * has no such buttons:
  *
  *  - front screen (default): a touch that starts in the left quarter of the
- *    screen holds L2, one that starts in the right quarter holds R2; the
+ *    screen holds L2, one that starts in the right quarter holds R2 (not one
+ *    that starts on the very edge: see dead_bands); the
  *    centre does nothing. The thumb holding the trigger cannot reach the
  *    D-pad, so sliding it browses the window: every 60 pixels to the right is
  *    a press of right (next), to the left a press of left (previous).
  *  - rear panel (--vita-l2r2-rear, options menu): left half L2, right half R2.
+ *
+ * While L2 is held that way, the right stick browses the item window as the
+ * D-pad does (the left thumb holds L2); with R2 the left stick already does
+ * (the game reads it as the D-pad, libgv/pad.c AnalogStat). The third-person
+ * camera leaves the right stick alone meanwhile.
  *
  * With the experimental third-person camera, a double tap in the centre of
  * the front screen cycles its follow modes (game/camera.c).
@@ -28,9 +34,17 @@
 int vita_l2r2_rear;      /* --vita-l2r2-rear */
 int vita_camera_toggle;  /* double taps in the centre, taken by game/camera.c */
 extern int vita_camera_tps; /* vita_main.c */
+static unsigned touch_triggers; /* PADL2, PADR2: held by a touch at the last read */
 
-/* the panels report x in 0..1919 (front: twice the 960-pixel screen) */
+/* the panels report x in 0..1919 and y in 0..1087 (front: twice the
+ * 960x544 screen) */
 #define PANEL_W 1920
+#define PANEL_H 1088
+/* a touch that starts this close to the left, right or bottom edge of the
+ * front screen holds nothing: a thumb on a stick brushes them (panel units,
+ * --vita-touch-deadzone=0..3: none, 3.5, 6.5, 10 mm) */
+extern int vita_touch_deadzone; /* vita_main.c */
+static const int dead_bands[4] = {0, 64, 112, 176};
 #define ZONE_W 480     /* a quarter of the screen */
 #define STEP 120       /* 60 screen pixels of slide for one item */
 #define PULSE_US 60000 /* a press of right or left, then as long released */
@@ -92,8 +106,13 @@ static unsigned FrontButtons(void) {
             }
         }
         if (!known) {
+            int band = dead_bands[vita_touch_deadzone < 0 ? 0 : vita_touch_deadzone > 3 ? 3
+                                                                       : vita_touch_deadzone];
             f->id = report->id;
             f->button = x < ZONE_W ? PADL2 : x >= PANEL_W - ZONE_W ? PADR2 : 0;
+            if (x < band || x >= PANEL_W - band || report->y >= PANEL_H - band) {
+                f->button = 0; /* the edge: a thumb on a stick */
+            }
             f->anchor = x;
         }
         if (!f->button) {
@@ -146,6 +165,9 @@ void Vita_RightStick(int* x, int* y) {
     SceCtrlData pad;
     int dx, dy;
     *x = *y = 0;
+    if (touch_triggers) {
+        return; /* it browses the item window (Psyz_PlatformPadButtons) */
+    }
     if (sceCtrlPeekBufferPositive(0, &pad, 1) < 1) {
         return;
     }
@@ -242,12 +264,39 @@ static void CentreTaps(void) {
     seen_count = count;
 }
 
+/* the right stick as the D-pad, with the game's own margin for the left one
+ * (libgv/pad.c ANALOG_MARGIN): held, one step, as the D-pad held */
+#define DPAD_MARGIN 64
+
+static unsigned RightStickAsDpad(void) {
+    SceCtrlData pad;
+    unsigned bits = 0;
+    if (sceCtrlPeekBufferPositive(0, &pad, 1) < 1) {
+        return 0;
+    }
+    if (pad.rx < 128 - DPAD_MARGIN) {
+        bits |= PADLleft;
+    } else if (pad.rx > 128 + DPAD_MARGIN) {
+        bits |= PADLright;
+    }
+    if (pad.ry < 128 - DPAD_MARGIN) {
+        bits |= PADLup;
+    } else if (pad.ry > 128 + DPAD_MARGIN) {
+        bits |= PADLdown;
+    }
+    return bits;
+}
+
 unsigned int Psyz_PlatformPadButtons(int port) {
     unsigned buttons;
     if (port != 0) {
         return 0;
     }
     buttons = vita_l2r2_rear ? RearButtons() : FrontButtons();
+    touch_triggers = buttons & (PADL2 | PADR2);
+    if (buttons & PADL2) {
+        buttons |= RightStickAsDpad();
+    }
     if (vita_camera_tps) {
         CentreTaps();
     }
