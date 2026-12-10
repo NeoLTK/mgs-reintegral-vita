@@ -1,0 +1,140 @@
+# RE:INTEGRAL for PS Vita
+
+A native PlayStation Vita port of **Metal Gear Solid Integral**, built on
+[RE:INTEGRAL](https://github.com/Drommedhar/mgs-reintegral), the unofficial
+native source port made from FoxdieTeam's recovered C and the PsyZ platform
+library. This is not emulation: the game's code is compiled for the Vita's ARM
+CPU and draws through its GPU.
+
+> Work in progress. No game data is included: you need your own copy of the
+> game. See [Legal](#legal).
+
+RE:INTEGRAL's own documentation (Windows builds, Godot renderer, modding) is
+kept in [README.upstream.md](README.upstream.md).
+
+## Features
+
+- Native code with a SceGxm renderer, rendered at 3x internally (2x as an option)
+- Native 16:9: the engine widens the field of view, nothing is stretched or
+  cropped (the original 4:3 is an option)
+- 60 frames per second in most scenes; the PS1 GPU queue on its own core
+- Sound through sceAudioOut, reverb and final mixing on another core
+- Memory card saves in `ux0:data/mgs`
+- L2/R2 on the front touch screen, or on the rear touchpad
+- An options menu started from the LiveArea
+- An experimental third-person camera
+
+## Requirements
+
+- A PS Vita or PS TV with HENkaku (Ensō or h-encore), **Enable Unsafe
+  Homebrew** turned on in HENkaku's settings
+- `libshacccg.suprx` in `ur0:data/` (extracted with ShaRKF00D): the shaders are
+  compiled on the console
+- Your own *Metal Gear Solid Integral* Disc 1 (`SLPM-86247`) as a single-track
+  MODE2/2352 BIN/CUE image. Disc 2 is not supported yet.
+
+## Installing
+
+1. Install `mgs_vita.vpk` (from the releases) with VitaShell.
+2. Copy your disc image to `ux0:data/mgs/` as `disc1.bin` and `disc1.cue`. The
+   `.cue` file must contain exactly:
+
+   ```
+   FILE "disc1.bin" BINARY
+     TRACK 01 MODE2/2352
+       INDEX 01 00:00:00
+   ```
+
+   An `.ecm` image can be decoded first with `node vita/tools/unecm.mjs image.bin.ecm`.
+3. Start the game from its bubble.
+
+## Options
+
+With the game closed, the **Options** item at the bottom of the LiveArea opens
+the options menu: aspect ratio, internal resolution, render thread, sound
+mixing and latency, L2/R2 placement and the camera. The choices are saved to
+`ux0:data/mgs/args.txt`, which also accepts RE:INTEGRAL's command-line options;
+[vita/args.example.txt](vita/args.example.txt) lists them all.
+
+## Controls
+
+The PlayStation layout on the Vita's buttons, L1/R1 on the shoulder buttons.
+
+- **L2/R2:** hold a thumb on the left quarter of the front screen for L2 (the
+  item window) or on the right quarter for R2 (the weapon window); slide that
+  thumb to browse the window. The Options menu can move them to the rear
+  touchpad (left half L2, right half R2).
+- **Third-person camera** (experimental, Options → Camera): the right stick
+  turns and tilts it. A double tap in the middle of the front screen cycles its
+  follow modes: v1 classic, v2 no limit, v3 recentre, v4 smooth. The scenery was
+  built for the original cameras: expect holes and missing walls.
+
+## Known issues
+
+- Codec screens: the frequency digits can flicker and stray text fragments can
+  appear; the save screen shows the same glitches.
+- Thin horizontal or vertical lines in some cutscenes (the intro demo, the
+  elevator ride at the start of the heliport).
+- Disc 2 has not been tested.
+
+## Building from source
+
+Needs the [VitaSDK](https://vitasdk.org) (`VITASDK` set), Node.js 20 or later,
+CMake 3.16 or later, Ninja, git, and tar with xz support.
+
+```
+node vita/build.mjs
+```
+
+The output is `vita/build/mgs_vita.vpk`. The build first runs
+`vita/bootstrap.mjs`, which fetches the pinned sources into `vita/vendor/`
+(ignored by git):
+
+- FoxdieTeam/mgs_reversing and Xeeynamo/psyz at the revisions in
+  [sources.lock.json](sources.lock.json), with RE:INTEGRAL's patch stack
+  ([patches/](patches)) and then the Vita patches ([vita/patches/](vita/patches))
+  applied
+- bythos14/SceShaccCgExt at a pinned revision
+- SDL3 for the Vita, the VitaSDK package
+
+Options: `--clean` for an empty build directory, `-DVITA_RENDERER=sw` for
+PsyZ's software renderer (a reference for graphics issues).
+
+### Changing the game or PsyZ
+
+Edit the sources in `vita/vendor/mgs` or `vita/vendor/psyz`, build and test,
+then turn the changes into the Vita patches before committing:
+
+```
+node vita/tools/save-patches.mjs
+```
+
+### Layout
+
+| Path | Contents |
+| --- | --- |
+| `vita/src` | The Vita layer: GXM renderer, audio, input, files, threads, options menu |
+| `vita/patches` | Changes to mgs_reversing and PsyZ, on top of RE:INTEGRAL's |
+| `vita/sce_sys` | LiveArea images, made by `vita/tools/make-livearea.mjs` |
+| `vita/tools` | RE:INTEGRAL's source generator ported to Node, patch and image tools |
+| everything else | RE:INTEGRAL, unchanged apart from `src/mgs_video.c` (HUD anchored to the right in 16:9) |
+
+## Credits
+
+- [RE:INTEGRAL](https://github.com/Drommedhar/mgs-reintegral) by Drommedhar and contributors
+- [FoxdieTeam/mgs_reversing](https://github.com/FoxdieTeam/mgs_reversing), the recovered game code
+- [PsyZ](https://github.com/Xeeynamo/psyz) by Xeeynamo and contributors
+- [SDL](https://libsdl.org), [VitaSDK](https://vitasdk.org) and its packages
+- [SceShaccCgExt](https://github.com/bythos14/SceShaccCgExt) by bythos14
+
+## Legal
+
+*Metal Gear Solid* is a trademark of Konami Digital Entertainment. This project
+is not affiliated with or endorsed by Konami. It contains no game data; you
+must own the game and use your own disc image.
+
+The PS Vita port's own files (`vita/`) are offered under the
+[MIT License](vita/LICENSE). RE:INTEGRAL's files keep the scope stated in its
+[LICENSE](LICENSE). The recovered game code and PsyZ keep their own terms,
+recorded in [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md): the Vita patches to
+PsyZ's MPL-2.0 files are under the MPL-2.0, and SceShaccCgExt is LGPL-2.1.
