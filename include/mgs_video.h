@@ -7,7 +7,10 @@ typedef struct {
 } MgsVideoOptions;
 
 enum { MGS_VIDEO_HUD, MGS_VIDEO_WORLD, MGS_VIDEO_CANVAS, MGS_VIDEO_BACKGROUND,
-       MGS_VIDEO_WATER_CANVAS, MGS_VIDEO_TEXT_CARD };
+       MGS_VIDEO_WATER_CANVAS, MGS_VIDEO_TEXT_CARD,
+       /* Vita port: the HUD's scale about the frame's right edge (the radar
+          keeps to the right of a wide screen) */
+       MGS_VIDEO_HUD_RIGHT };
 
 int MgsVideoParseResolution(const char *text, MgsVideoOptions *options);
 int MgsVideoConfigure(const MgsVideoOptions *options);
