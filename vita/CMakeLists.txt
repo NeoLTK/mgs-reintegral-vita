@@ -31,8 +31,8 @@ include("${VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "Metal Gear Solid~RE:INTEGRAL") # '~': a line break (param.sfo, below)
 set(VITA_TITLEID  "MGSV00001")
-set(VITA_VERSION  "00.05")
-set(VITA_RELEASE  "0.5.0") # the release (tag vita-<this>), named in licenses/NOTICE.txt
+set(VITA_VERSION  "00.06")
+set(VITA_RELEASE  "0.6.0") # the release (tag vita-<this>), named in licenses/NOTICE.txt
                            # and on the LiveArea (@VITA_RELEASE@ in template.xml)
 set(MGS_RELEASE_VERSION "0.3.1-vita" CACHE STRING "Release version")
 set(MGS_BUILD_COMMIT "ac80502" CACHE STRING "RE:INTEGRAL source commit")
