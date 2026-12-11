@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="372" viewBox="0 0 780 372" font-family="Segoe UI, Helvetica Neue, Helvetica, Arial, sans-serif">
+  <title>Touch controls of the PS Vita port: front screen zones and rear touchpad</title>
+  <defs>
+    <pattern id="edge" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="6" height="6" fill="#e3e6ea" fill-opacity="0.55"/>
+      <line x1="0" y1="0" x2="0" y2="6" stroke="#1d2125" stroke-width="2.2" stroke-opacity="0.55"/>
+    </pattern>
+  </defs>
+
+  <!-- card, opaque so that it reads in light and dark themes -->
+  <rect width="780" height="372" rx="16" fill="#f4f6f8"/>
+
+  <!-- the front screen: 960x544 drawn at half size, x 24-504, y 24-296 -->
+  <rect x="24" y="24" width="120" height="272" fill="#3b78c4"/>
+  <rect x="144" y="24" width="120" height="272" fill="#566371"/>
+  <rect x="264" y="24" width="120" height="272" fill="#647280"/>
+  <rect x="384" y="24" width="120" height="272" fill="#c8443a"/>
+  <line x1="264" y1="24" x2="264" y2="296" stroke="#f4f6f8" stroke-width="1.5" stroke-dasharray="6 5" stroke-opacity="0.8"/>
+
+  <!-- edges where a touch that starts holds nothing (default 32 screen pixels: 16 here) -->
+  <rect x="24" y="24" width="16" height="272" fill="url(#edge)"/>
+  <rect x="488" y="24" width="16" height="272" fill="url(#edge)"/>
+  <rect x="40" y="280" width="104" height="16" fill="url(#edge)"/>
+  <rect x="384" y="280" width="104" height="16" fill="url(#edge)"/>
+
+  <rect x="24" y="24" width="480" height="272" rx="4" fill="none" stroke="#2a2e33" stroke-width="3"/>
+
+  <g fill="#ffffff" text-anchor="middle">
+    <text x="90" y="120" font-size="32" font-weight="700">L2</text>
+    <text x="90" y="150" font-size="13">hold: item</text>
+    <text x="90" y="166" font-size="13">window</text>
+    <text x="90" y="196" font-size="13">slide ◀ ▶</text>
+    <text x="90" y="212" font-size="13">to browse</text>
+
+    <text x="204" y="150" font-size="13">double tap:</text>
+    <text x="204" y="166" font-size="13" font-weight="700">view</text>
+
+    <text x="324" y="142" font-size="13">double tap:</text>
+    <text x="324" y="158" font-size="13" font-weight="700">camera follow</text>
+    <text x="324" y="174" font-size="13" font-weight="700">mode</text>
+    <text x="324" y="190" font-size="13">(TPS view)</text>
+
+    <text x="438" y="120" font-size="32" font-weight="700">R2</text>
+    <text x="438" y="150" font-size="13">hold: weapon</text>
+    <text x="438" y="166" font-size="13">window</text>
+    <text x="438" y="196" font-size="13">slide ◀ ▶</text>
+    <text x="438" y="212" font-size="13">to browse</text>
+  </g>
+
+  <text x="264" y="324" font-size="15" font-weight="700" fill="#2a2e33" text-anchor="middle">Front screen (default)</text>
+  <rect x="24" y="340" width="16" height="16" fill="#3b78c4"/>
+  <rect x="24" y="340" width="16" height="16" fill="url(#edge)"/>
+  <text x="48" y="353" font-size="13" fill="#2a2e33">A touch that starts on an edge does nothing (Options: Touch dead zone, Small by default)</text>
+
+  <!-- the rear touchpad, as the player holds the console -->
+  <rect x="560" y="80" width="95" height="108" fill="#3b78c4"/>
+  <rect x="655" y="80" width="95" height="108" fill="#c8443a"/>
+  <rect x="560" y="80" width="190" height="108" rx="10" fill="none" stroke="#2a2e33" stroke-width="3"/>
+  <g fill="#ffffff" text-anchor="middle" font-size="28" font-weight="700">
+    <text x="607" y="144">L2</text>
+    <text x="702" y="144">R2</text>
+  </g>
+  <text x="655" y="218" font-size="15" font-weight="700" fill="#2a2e33" text-anchor="middle">Rear touchpad</text>
+  <text x="655" y="238" font-size="13" fill="#2a2e33" text-anchor="middle">instead of the screen:</text>
+  <text x="655" y="256" font-size="13" fill="#2a2e33" text-anchor="middle">Options, L2 and R2</text>
+</svg>

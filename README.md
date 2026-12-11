@@ -143,6 +143,8 @@ pack of a few hundred KB at most.
 
 The PlayStation layout on the Vita's buttons, L1/R1 on the shoulder buttons.
 
+![Touch controls: L2 on the left quarter of the front screen and R2 on the right quarter, double taps in the centre for the view and the camera follow mode of the TPS view, the edges ignored; or L2 and R2 on the halves of the rear touchpad](vita/docs/touch-controls.svg)
+
 - **L2/R2:** hold a thumb on the left quarter of the front screen for L2 (the
   item window) or on the right quarter for R2 (the weapon window); browse the
   window with the other stick (the right one for L2, the left one for R2) or
