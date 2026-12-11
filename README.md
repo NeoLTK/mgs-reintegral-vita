@@ -210,6 +210,7 @@ The PlayStation layout on the Vita's buttons, L1/R1 on the shoulder buttons.
 
 - Thin lines in some cutscenes (the elevator ride at the start of the
   heliport).
+- With the French pack, the disc-change screens stay in Japanese.
 
 ## Building from source
 
