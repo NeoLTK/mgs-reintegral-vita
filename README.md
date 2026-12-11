@@ -35,7 +35,8 @@ kept in [README.upstream.md](README.upstream.md).
 
 ## Installing
 
-1. Install `mgs_vita.vpk` (from the releases) with VitaShell.
+1. Install the VPK of the latest release (`mgs-integral-vita-<version>.vpk`)
+   with VitaShell.
 2. Copy your disc image to `ux0:data/mgs/` as `disc1.bin` and `disc1.cue`. The
    `.cue` file must contain exactly:
 
