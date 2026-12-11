@@ -1,0 +1,41 @@
+Metal Gear Solid RE:INTEGRAL for PS Vita @VITA_RELEASE@ - notices
+================================================================
+
+An unofficial project, not affiliated with or endorsed by Konami. Metal Gear
+Solid is a trademark of Konami Digital Entertainment. This package contains no
+game data: the game runs from the player's own disc image.
+
+SOURCE
+
+The source of this package is the tag vita-@VITA_RELEASE@ of
+https://github.com/NeoLTK/mgs-reintegral-vita
+"node vita/build.mjs" builds the package from it: it fetches the pinned
+revisions that vita/bootstrap.mjs and sources.lock.json name, applies the
+repository's patches and links everything. The release on GitHub also offers
+an archive of the source under the MPL 2.0 and the LGPL 2.1 below, as built.
+
+CONTENTS AND TERMS
+
+- The PS Vita layer (vita/ in the repository, NeoLTK): MIT, see
+  VITA-PORT-MIT.txt.
+- RE:INTEGRAL (Drommedhar and RE:INTEGRAL contributors): MIT for its original
+  code, see RE-INTEGRAL.txt, which also says what that license does not cover.
+  The LiveArea's images are made from its logo.
+- The recovered game code of FoxdieTeam/mgs_reversing, as RE:INTEGRAL and this
+  port patch it: no license grant is known for it, and none is given here.
+- PsyZ (Xeeynamo/psyz), as RE:INTEGRAL and this port patch it:
+  psyz/src/platform and psyz/src/psyz under the Mozilla Public License 2.0
+  (MPL-2.0.txt), including the video decoder adapted from PSn00bSDK's vlc2.c
+  (spicyjpeg); the decomp libraries libcd, libsnd and libspu under MIT
+  (PSYZ-DECOMP-MIT.txt); the MDEC decoder adapted from psxe (Allkern) under MIT
+  (PSXE-MIT.txt); the rest as PSYZ-INVENTORY.txt lists it.
+- SceShaccCgExt (bythos14), linked statically: GNU Lesser General Public
+  License 2.1 (LGPL-2.1.txt). The source above builds the package again with a
+  modified version of it.
+- SDL 3 (the VitaSDK package): zlib license (SDL3-ZLIB.txt).
+- The VitaSDK runtime (newlib, libgcc and the system stubs): their own
+  licenses, see https://github.com/vitasdk.
+
+The package uses, without containing them, components of the console:
+libshacccg.suprx (the shader compiler, extracted by the player) and its system
+fonts.

@@ -13,7 +13,7 @@
 		<liveitem>
 			<target>psla:-continue</target>
 			<text valign="middle" align="left" text-align="left" word-wrap="off" ellipsis="on">
-				<str size="26" color="#ffffff" bold="on" shadow="on">Continue</str>
+				<str size="26" color="#ba0109" bold="on">Continue</str>
 			</text>
 		</liveitem>
 	</frame>
@@ -22,7 +22,7 @@
 		<liveitem>
 			<target>psla:-options</target>
 			<text valign="bottom" align="left" text-align="left" word-wrap="off" ellipsis="on">
-				<str size="20" color="#ffffff" shadow="on">  Options</str>
+				<str size="20" color="#1b2325">  Options</str>
 			</text>
 		</liveitem>
 	</frame>

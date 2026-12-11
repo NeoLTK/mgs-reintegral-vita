@@ -32,6 +32,7 @@ include("${VITASDK}/share/vita.cmake" REQUIRED)
 set(VITA_APP_NAME "Metal Gear Solid~RE:INTEGRAL") # '~': a line break (param.sfo, below)
 set(VITA_TITLEID  "MGSV00001")
 set(VITA_VERSION  "00.05")
+set(VITA_RELEASE  "0.5.0") # the release (tag vita-<this>), named in licenses/NOTICE.txt
 set(MGS_RELEASE_VERSION "0.3.1-vita" CACHE STRING "Release version")
 set(MGS_BUILD_COMMIT "ac80502" CACHE STRING "RE:INTEGRAL source commit")
 
@@ -280,11 +281,12 @@ target_link_libraries(mgs_vita PRIVATE
     SceLiveArea_stub     # the LiveArea's Continue item rewritten by the game
     m)
 
-# The LiveArea: the original images of vita/sce_sys (tools/make-livearea.mjs),
-# or a set of your own in vita/.local/sce_sys, which git ignores: pictures you
-# may not share stay out of the repository. Reconfigure after adding or
-# removing it. Its Options and Continue items start the application with
-# -options and -continue (vita_menu.c, vita_main.c).
+# The LiveArea: the images of vita/sce_sys, made from the RE:INTEGRAL logo
+# (tools/make-livearea.mjs), or a set of your own in vita/.local/sce_sys,
+# which git ignores: pictures you may not share stay out of the repository
+# and out of the releases' VPK. Reconfigure after adding or removing it. Its
+# Options and Continue items start the application with -options and
+# -continue (vita_menu.c, vita_main.c).
 set(LIVEAREA ${CMAKE_CURRENT_SOURCE_DIR}/sce_sys)
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/.local/sce_sys/livearea/contents/template.xml)
     set(LIVEAREA ${CMAKE_CURRENT_SOURCE_DIR}/.local/sce_sys)
@@ -299,11 +301,27 @@ foreach(name IN LISTS LIVEAREA_CONTENTS)
     list(APPEND LIVEAREA_FILES FILE ${LIVEAREA}/livearea/contents/${name}
          sce_sys/livearea/contents/${name})
 endforeach()
+# The notices of what the package contains, in licenses/ beside the
+# application (ux0:app/MGSV00001/licenses): NOTICE.txt says which license
+# covers what, and where the source is.
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/licenses/NOTICE.txt.in
+               ${CMAKE_CURRENT_BINARY_DIR}/NOTICE.txt @ONLY)
+set(LICENSE_FILES
+    FILE ${CMAKE_CURRENT_BINARY_DIR}/NOTICE.txt licenses/NOTICE.txt
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE licenses/VITA-PORT-MIT.txt
+    FILE ${RE}/LICENSE licenses/RE-INTEGRAL.txt
+    FILE ${VITA_VENDOR}/psyz/LICENSE licenses/PSYZ-INVENTORY.txt
+    FILE ${PSYZ_ROOT}/src/psyz/LICENSE licenses/MPL-2.0.txt
+    FILE ${VITA_VENDOR}/psyz/decomp/LICENSE licenses/PSYZ-DECOMP-MIT.txt
+    FILE ${PSYZ_ROOT}/LICENSE-psxe.txt licenses/PSXE-MIT.txt
+    FILE ${SHACCCG}/LICENSE licenses/LGPL-2.1.txt
+    FILE ${VITA_VENDOR}/sdl3/share/licenses/SDL3/LICENSE.txt licenses/SDL3-ZLIB.txt)
 vita_create_vpk(mgs_vita.vpk ${VITA_TITLEID} eboot.bin
     VERSION ${VITA_VERSION}
     NAME ${VITA_APP_NAME}
     FILE ${LIVEAREA}/icon0.png sce_sys/icon0.png
-    ${LIVEAREA_FILES})
+    ${LIVEAREA_FILES}
+    ${LICENSE_FILES})
 # The title on two lines under the bubble: vita-mksfoex cannot take a line
 # break through a Windows command line, so the name carries a '~' that the
 # param.sfo it writes turns into one (tools/sfo-line-break.mjs).

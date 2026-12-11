@@ -146,7 +146,8 @@ The output is `vita/build/mgs_vita.vpk`. The build first runs
 Options: `--clean` for an empty build directory, `-DVITA_RENDERER=sw` for
 PsyZ's software renderer (a reference for graphics issues).
 
-The LiveArea comes from `vita/sce_sys`. To use pictures of your own instead,
+The LiveArea comes from `vita/sce_sys`, made from the RE:INTEGRAL logo by
+`vita/tools/make-livearea.mjs`. To use pictures of your own instead,
 put `icon0.png` (128×128) and `livearea/contents/` (`bg.png` 840×500,
 `startup.png` 280×158, `template.xml`) in `vita/.local/sce_sys`, which git
 ignores, then build with `--clean` (the choice is made when CMake configures).
@@ -166,7 +167,8 @@ node vita/tools/save-patches.mjs
 | --- | --- |
 | `vita/src` | The Vita layer: GXM renderer, audio, input, files, threads, options menu |
 | `vita/patches` | Changes to mgs_reversing and PsyZ, on top of RE:INTEGRAL's |
-| `vita/sce_sys` | LiveArea images, made by `vita/tools/make-livearea.mjs` |
+| `vita/sce_sys` | LiveArea images, made from the RE:INTEGRAL logo by `vita/tools/make-livearea.mjs` |
+| `vita/licenses` | The notice packed with the licenses in the VPK |
 | `vita/tools` | RE:INTEGRAL's source generator ported to Node, patch and image tools |
 | everything else | RE:INTEGRAL, unchanged apart from `src/mgs_video.c` (HUD anchored to the left or right edge in 16:9) |
 
@@ -189,3 +191,6 @@ The PS Vita port's own files (`vita/`) are offered under the
 [LICENSE](LICENSE). The recovered game code and PsyZ keep their own terms,
 recorded in [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md): the Vita patches to
 PsyZ's MPL-2.0 files are under the MPL-2.0, and SceShaccCgExt is LGPL-2.1.
+The VPK carries these notices and license texts in `licenses/`
+(`ux0:app/MGSV00001/licenses` once installed), and each release offers the
+MPL-2.0 and LGPL-2.1 source as built.
