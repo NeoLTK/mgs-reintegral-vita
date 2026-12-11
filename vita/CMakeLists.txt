@@ -29,7 +29,7 @@ include("${VITASDK}/share/vita.cmake" REQUIRED)
 # (2026-12-10: -fno-short-enums tried against the dock fall, no effect: the
 # toolchain's packed enums stay, as the prebuilt libraries use them)
 
-set(VITA_APP_NAME "MGS Integral")
+set(VITA_APP_NAME "Metal Gear Solid~RE:INTEGRAL") # '~': a line break (param.sfo, below)
 set(VITA_TITLEID  "MGSV00001")
 set(VITA_VERSION  "00.04")
 set(MGS_RELEASE_VERSION "0.3.1-vita" CACHE STRING "Release version")
@@ -195,6 +195,9 @@ list(TRANSFORM RE_HOST_SOURCES PREPEND ${RE}/src/)
 add_executable(mgs_vita ${RE_HOST_SOURCES}
     ${VITA_SRC}/vita_main.c
     ${VITA_SRC}/vita_menu.c               # options menu before the game (LiveArea)
+    ${VITA_SRC}/vita_pause.c              # settings and quick save in the pause screen
+    ${VITA_SRC}/vita_card.c               # the memory card side of the quick save, Continue
+    ${VITA_SRC}/vita_livearea.c           # the LiveArea Continue item, shown with a save
     ${VITA_SRC}/vita_threads.c
     ${VITA_SRC}/vita_crash.c
     ${VITA_SRC}/vita_log.c
@@ -214,7 +217,9 @@ target_compile_options(mgs_vita PRIVATE
 set_source_files_properties(${RE}/src/main.c
     PROPERTIES COMPILE_DEFINITIONS "main=reintegral_main")
 set_source_files_properties(
-    ${VITA_SRC}/vita_main.c ${VITA_SRC}/vita_menu.c ${VITA_SRC}/vita_threads.c
+    ${VITA_SRC}/vita_main.c ${VITA_SRC}/vita_menu.c ${VITA_SRC}/vita_pause.c ${VITA_SRC}/vita_card.c
+    ${VITA_SRC}/vita_livearea.c
+    ${VITA_SRC}/vita_threads.c
     ${VITA_SRC}/vita_crash.c ${VITA_SRC}/vita_log.c ${VITA_SRC}/vita_selftest.c
     ${VITA_SRC}/vita_shader.c
     PROPERTIES COMPILE_OPTIONS "-Wall")
@@ -225,6 +230,13 @@ set_source_files_properties(
 target_link_options(mgs_vita PRIVATE
     "-Wl,-T,${GEN}/mgs_overlays.ld"
     "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/mgs_vita.map"
+    # room for the SCE module info that vita-elf-create appends to the code
+    # segment, before the data segment's 64 KiB boundary (the VitaSDK's
+    # linker script reads __sce_headroom). Without it a code segment ending
+    # less than ~5 KiB below a boundary fails the conversion ("Cannot
+    # allocate ... for SCE data"), which on Windows crashes the tool
+    # (0xC0000374: it frees a pointer it never allocated), 2026-12-10.
+    "-Wl,--defsym,__sce_headroom=0x4000"
     # vita_profile.c times these from outside (fread/fseek: disc reads)
     "-Wl,--wrap=Psyz_SpuPullSamplesServiced"
     "-Wl,--wrap=Psyz_SpuPullFramesServiced"
@@ -264,16 +276,36 @@ target_link_libraries(mgs_vita PRIVATE
     SceProcessmgr_stub
     SceCamera_stub
     ScePvf_stub          # the system's vector font, for the options menu
+    SceLiveArea_stub     # the LiveArea's Continue item rewritten by the game
     m)
 
-# LiveArea: original images made by vita/tools/make-livearea.mjs; the Options
-# item starts the application with -options (vita_menu.c)
+# The LiveArea: the original images of vita/sce_sys (tools/make-livearea.mjs),
+# or a set of your own in vita/.local/sce_sys, which git ignores: pictures you
+# may not share stay out of the repository. Reconfigure after adding or
+# removing it. Its Options and Continue items start the application with
+# -options and -continue (vita_menu.c, vita_main.c).
 set(LIVEAREA ${CMAKE_CURRENT_SOURCE_DIR}/sce_sys)
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/.local/sce_sys/livearea/contents/template.xml)
+    set(LIVEAREA ${CMAKE_CURRENT_SOURCE_DIR}/.local/sce_sys)
+    message(STATUS "LiveArea: vita/.local/sce_sys")
+endif()
 vita_create_self(eboot.bin mgs_vita UNSAFE)
+# every file of livearea/contents (a LiveArea of your own may add images)
+file(GLOB LIVEAREA_CONTENTS RELATIVE ${LIVEAREA}/livearea/contents
+     CONFIGURE_DEPENDS ${LIVEAREA}/livearea/contents/*)
+set(LIVEAREA_FILES)
+foreach(name IN LISTS LIVEAREA_CONTENTS)
+    list(APPEND LIVEAREA_FILES FILE ${LIVEAREA}/livearea/contents/${name}
+         sce_sys/livearea/contents/${name})
+endforeach()
 vita_create_vpk(mgs_vita.vpk ${VITA_TITLEID} eboot.bin
     VERSION ${VITA_VERSION}
     NAME ${VITA_APP_NAME}
     FILE ${LIVEAREA}/icon0.png sce_sys/icon0.png
-    FILE ${LIVEAREA}/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
-    FILE ${LIVEAREA}/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
-    FILE ${LIVEAREA}/livearea/contents/template.xml sce_sys/livearea/contents/template.xml)
+    ${LIVEAREA_FILES})
+# The title on two lines under the bubble: vita-mksfoex cannot take a line
+# break through a Windows command line, so the name carries a '~' that the
+# param.sfo it writes turns into one (tools/sfo-line-break.mjs).
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/mgs_vita.vpk_param.sfo APPEND
+    COMMAND ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/sfo-line-break.mjs
+            ${CMAKE_CURRENT_BINARY_DIR}/mgs_vita.vpk_param.sfo)

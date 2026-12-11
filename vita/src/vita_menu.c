@@ -6,7 +6,8 @@
  * Drawn by the CPU into a canvas copied to the display (sceDisplay, no GXM:
  * the game's renderer initializes GXM afterwards), with the system's vector
  * font (ScePvf). Pad: up/down to choose, left/right or Cross/Circle to
- * change, Start to play, Triangle to go back to the LiveArea, Select for
+ * change, Start to play, Square to continue the last save used (when one is
+ * on the card, vita_card.c), Triangle to go back to the LiveArea, Select for
  * the defaults; a tap on the front screen changes a row or presses a
  * button. */
 
@@ -42,13 +43,14 @@ enum {
     OPT_LATENCY,
     OPT_TRIGGERS,
     OPT_TOUCH_DEADZONE, /* shown only with L2/R2 on the front screen */
-    OPT_CAMERA,
-    OPT_CAMERA_SPEED,  /* shown only with the TPS camera */
-    OPT_CAMERA_FOLLOW, /* the same */
+    OPT_CAMERA,        /* the view at start */
+    OPT_DOUBLE_TAP,
+    OPT_CAMERA_SPEED,  /* shown only with a third-person view */
+    OPT_CAMERA_FOLLOW, /* shown only with a third-person view */
     OPT_COUNT
 };
 
-#define MAX_VALUES 4
+#define MAX_VALUES 5
 
 typedef struct {
     const char* section; /* a header above this option, or NULL */
@@ -87,26 +89,32 @@ static const Option options[OPT_COUNT] = {
       "Touches that start within 6.5 mm of the edges of the screen do nothing.",
       "Touches that start within 10 mm of the edges of the screen do nothing."},
      4, 1},
-    {NULL, "Camera", {"Original", "Third person (experimental)"},
+    {NULL, "Camera", {"Original", "Third person, near", "Third person, far"},
      {"The original game's cameras, fixed or following depending on the area.",
       "Experimental: a camera behind Snake, turned with the right stick. The scenery was"
-      " built for the original view: holes and missing walls are possible."}},
+      " built for the original view: holes and missing walls are possible.",
+      "The same, a third farther from Snake: more of the area in view."},
+     3, 0},
+    {NULL, "Double tap", {"On", "Off"},
+     {"In game, a double tap on the left of the screen's centre changes the view, on its"
+      " right the third-person follow. The pause menu has them too.",
+      "Double taps on the screen do nothing; the pause menu still changes the view."}},
     {NULL, "Camera speed", {"Slow", "Normal", "Fast", "Very fast"},
      {"The right stick turns the camera slowly (60%).",
       "The right stick's normal turning speed.",
       "The right stick turns the camera faster (150%).",
       "The right stick turns the camera twice as fast."},
      4, 1},
-    {NULL, "Camera follow", {"Classic (v1)", "No limit (v2)", "Recentre (v3)", "Smooth (v4)"},
-     {"Eases back behind Snake while he moves, within 105° only. In game, double tap the"
-      " middle of the screen to switch.",
-      "The same at any angle: running straight at the camera may make it spin round. In game,"
-      " double tap the middle of the screen to switch.",
-      "Fades out as Snake runs at the camera (no spin); stop facing it and it swings behind"
-      " him. Double tap the middle of the screen to switch.",
-      "Fades out as Snake runs at the camera, then follows as he turns; the right stick adds"
-      " to it. Double tap the middle of the screen to switch."},
-     4, 0},
+    {NULL, "Camera follow", {"Classic (v1)", "No limit (v2)", "Recentre (v3)", "Smooth (v4)", "Fluid (v5)"},
+     {"The camera swings back behind Snake as he turns, within a limit; past it, it stays.",
+      "The camera always swings back behind Snake, however far he turns.",
+      "A smooth swing behind Snake that eases off past 90°, and swings round when he stops"
+      " facing the camera.",
+      "A smooth swing behind Snake that eases off past 90°, without swinging round when he"
+      " stops.",
+      "Follows Snake's path, drawn behind him as fast as he moves; no flip on a half-turn,"
+      " turning eases in and out."},
+     5, 0},
 };
 
 static int values[OPT_COUNT]; /* the index of each option's value */
@@ -119,13 +127,13 @@ static void DefaultValues(void) {
     }
 }
 
-/* the camera's settings only matter, and show, with the TPS camera; the
- * dead zone with L2/R2 on the front screen */
+/* the camera speed and follow only matter, and show, with a third-person
+ * view; the dead zone with L2/R2 on the front screen */
 static bool Visible(int i) {
     if (i == OPT_TOUCH_DEADZONE) {
         return values[OPT_TRIGGERS] == 0;
     }
-    return (i != OPT_CAMERA_SPEED && i != OPT_CAMERA_FOLLOW) || values[OPT_CAMERA] == 1;
+    return (i != OPT_CAMERA_SPEED && i != OPT_CAMERA_FOLLOW) || values[OPT_CAMERA] != 0;
 }
 
 /* the args.txt flags this menu owns; "--resolution" takes a value, those
@@ -135,8 +143,9 @@ static const char* const menu_flags[] = {"--widescreen",        "--resolution",
                                          "--vita-no-gpu-thread", "--vita-audio-sync",
                                          "--vita-audio-short",  "--vita-l2r2-rear",
                                          "--vita-touch-deadzone=",
-                                         "--vita-camera-tps",   "--vita-camera-speed=",
-                                         "--vita-camera-follow=",
+                                         "--vita-camera-view=", "--vita-no-double-tap",
+                                         "--vita-camera-tps" /* earlier */,
+                                         "--vita-camera-speed=", "--vita-camera-follow=",
                                          "--vita-camera-follow-manual" /* earlier */};
 
 static char* ReadArgs(void) {
@@ -241,15 +250,26 @@ static void LoadValues(void) {
                        token[22] >= '0' && token[22] <= '3') {
                 values[OPT_TOUCH_DEADZONE] = token[22] - '0';
             } else if (TokenIs(token, n, "--vita-camera-tps")) {
-                values[OPT_CAMERA] = 1;
+                values[OPT_CAMERA] = 1; /* the near view */
+            } else if (n == 20 && memcmp(token, "--vita-camera-view=", 19) == 0 &&
+                       token[19] >= '0' && token[19] <= '2') {
+                values[OPT_CAMERA] = token[19] - '0';
+            } else if (TokenIs(token, n, "--vita-no-double-tap")) {
+                values[OPT_DOUBLE_TAP] = 1;
             } else if (n == 21 && memcmp(token, "--vita-camera-speed=", 20) == 0 &&
                        token[20] >= '1' && token[20] <= '4') {
                 values[OPT_CAMERA_SPEED] = token[20] - '1';
             } else if (n == 22 && memcmp(token, "--vita-camera-follow=", 21) == 0 &&
-                       token[21] >= '1' && token[21] <= '4') {
+                       token[21] >= '1' && token[21] <= '5') {
                 values[OPT_CAMERA_FOLLOW] = token[21] - '1';
             } else if (TokenIs(token, n, "--vita-camera-follow-manual")) {
                 values[OPT_CAMERA_FOLLOW] = 0; /* the classic one */
+            } else if (n > 17 && memcmp(token, "--vita-card-root=", 17) == 0) {
+                char root[128]; /* tests: their own memory cards (vita_card.c) */
+                size_t length = n - 17 < sizeof(root) - 1 ? n - 17 : sizeof(root) - 1;
+                memcpy(root, token + 17, length);
+                root[length] = 0;
+                Vita_CardSetRoot(root);
             }
         }
         line = *end ? end + 1 : end;
@@ -339,7 +359,10 @@ static bool SaveValues(void) {
         fprintf(f, "--vita-touch-deadzone=%d\n", values[OPT_TOUCH_DEADZONE]);
     }
     if (values[OPT_CAMERA]) {
-        fputs("--vita-camera-tps\n", f);
+        fprintf(f, "--vita-camera-view=%d\n", values[OPT_CAMERA]);
+    }
+    if (values[OPT_DOUBLE_TAP]) {
+        fputs("--vita-no-double-tap\n", f);
     }
     /* the camera's settings are kept even while the TPS camera is off */
     if (values[OPT_CAMERA_SPEED] != options[OPT_CAMERA_SPEED].def) {
@@ -367,6 +390,21 @@ static bool SaveValues(void) {
            values[OPT_FORMAT], values[OPT_SCALE], values[OPT_GPU_THREAD], values[OPT_MIXER],
            values[OPT_LATENCY]);
     return true;
+}
+
+/* the settings the pause menu changes in game (vita_pause.c), written as
+ * this menu writes them; the others as args.txt has them */
+int Vita_SaveLiveSettings(void) {
+    extern int vita_camera_view, vita_double_tap, vita_camera_speed, vita_camera_follow;
+    extern int vita_touch_deadzone, vita_l2r2_rear;
+    LoadValues();
+    values[OPT_CAMERA] = vita_camera_view;
+    values[OPT_DOUBLE_TAP] = vita_double_tap ? 0 : 1;
+    values[OPT_CAMERA_SPEED] = vita_camera_speed - 1;
+    values[OPT_CAMERA_FOLLOW] = vita_camera_follow - 1;
+    values[OPT_TOUCH_DEADZONE] = vita_touch_deadzone;
+    values[OPT_TRIGGERS] = vita_l2r2_rear ? 1 : 0;
+    return SaveValues();
 }
 
 /* ===== display ===== */
@@ -829,8 +867,8 @@ static int Wrap(int x, int y, int max_w, int line_h, const char* s, uint32_t rgb
 #define LIST_X 64
 #define LIST_W 832
 #define LIST_Y 76
-#define SECTION_H 21
-#define ROW_H 26 /* ten rows above the help box: the camera and touch settings shown */
+#define SECTION_H 17
+#define ROW_H 25 /* eleven rows above the help box: the camera and touch settings shown */
 #define HELP_Y 424
 #define HELP_H 52
 #define HELP_LINE 22
@@ -843,11 +881,14 @@ static int Wrap(int x, int y, int max_w, int line_h, const char* s, uint32_t rgb
 #define FS_BUTTON 19
 #define FS_TITLE 32
 
-enum { ACT_PLAY = OPT_COUNT, ACT_LIVEAREA, ITEM_COUNT };
+enum { ACT_PLAY = OPT_COUNT, ACT_CONTINUE, ACT_LIVEAREA, ITEM_COUNT };
 
 static int selected;
 static int item_x[ITEM_COUNT], item_y[ITEM_COUNT], item_w[ITEM_COUNT], item_h[ITEM_COUNT];
 static bool defaults_note;
+/* Continue: the last save used, if one is still on the card (vita_card.c) */
+static bool can_continue;
+static char continue_text[96];
 
 static uint32_t Mix(uint32_t a, uint32_t b, float t) {
     int r = (int)((float)((a >> 16) & 0xFF) * (1 - t) + (float)((b >> 16) & 0xFF) * t);
@@ -883,7 +924,7 @@ static void MakeBackdrop(void) {
 }
 
 /* a PS button symbol in a dark disc */
-enum { SYM_CROSS, SYM_CIRCLE, SYM_TRIANGLE };
+enum { SYM_CROSS, SYM_CIRCLE, SYM_TRIANGLE, SYM_SQUARE };
 
 static void DrawSymbol(int cx, int cy, int which) {
     float x = (float)cx, y = (float)cy;
@@ -894,6 +935,11 @@ static void DrawSymbol(int cx, int cy, int which) {
         Strokes(cx, cy, 8, s, 2, 1.0f, 0x8EB6F0);
     } else if (which == SYM_CIRCLE) {
         Disc(x, y, 5.0f, 1.1f, 0xF08E9C, 255);
+    } else if (which == SYM_SQUARE) {
+        const float s[16] = {x - 4.5f, y - 4.5f, x + 4.5f, y - 4.5f, x + 4.5f, y - 4.5f,
+                             x + 4.5f, y + 4.5f, x + 4.5f, y + 4.5f, x - 4.5f, y + 4.5f,
+                             x - 4.5f, y + 4.5f, x - 4.5f, y - 4.5f};
+        Strokes(cx, cy, 8, s, 4, 1.0f, 0xE7A2D8);
     } else {
         const float s[12] = {x, y - 5.5f, x + 5.5f, y + 4.0f, x + 5.5f, y + 4.0f,
                              x - 5.5f, y + 4.0f, x - 5.5f, y + 4.0f, x, y - 5.5f};
@@ -967,27 +1013,43 @@ static void Draw(void) {
 
     /* what the selection does */
     {
+        char resume[192];
         const char* help = selected < OPT_COUNT ? options[selected].help[values[selected]]
                            : selected == ACT_PLAY
                                ? "Saves the settings and starts the game."
                                : "Saves the settings and goes back to the LiveArea without"
                                  " starting the game.";
-        int lines = Wrap(0, 0, LIST_W - 52, HELP_LINE, help, 0, FACE_REGULAR, FS_HELP, false);
+        int lines;
+        if (selected == ACT_CONTINUE) {
+            snprintf(resume, sizeof(resume),
+                     "Saves the settings and resumes the last save used, at its area's entry:"
+                     " %s.", continue_text);
+            help = resume;
+        }
+        lines = Wrap(0, 0, LIST_W - 52, HELP_LINE, help, 0, FACE_REGULAR, FS_HELP, false);
         FillRound(LIST_X, HELP_Y, LIST_W, HELP_H, 8, C_PANEL, 235);
         FillRound(LIST_X + 10, HELP_Y + 11, 3, HELP_H - 22, 1, C_ACCENT_DIM, 255);
         Wrap(LIST_X + 28, HELP_Y + (HELP_H - lines * HELP_LINE) / 2 + 16, LIST_W - 52, HELP_LINE,
              help, C_TEXT_SOFT, FACE_REGULAR, FS_HELP, true);
     }
 
-    /* the two actions */
+    /* the actions: Continue only with a last save; the shorter "Back" and
+     * key help then make room for it */
     {
         int x = LIST_X, cy = BUTTON_Y + BUTTON_H / 2;
-        for (int i = 0; i < 2; ++i) {
-            int item = ACT_PLAY + i;
+        for (int item = ACT_PLAY; item < ITEM_COUNT; ++item) {
             bool sel = selected == item;
-            const char* label = i == 0 ? "Start the game" : "Back to the LiveArea";
-            int key_w = i == 0 ? TextRun(0, 0, "START", 0, FACE_BOLD, 12, 1, false) + 16 : 24;
+            const char* label = item == ACT_PLAY       ? "Start the game"
+                                : item == ACT_CONTINUE ? "Continue"
+                                : can_continue         ? "Back"
+                                                       : "Back to the LiveArea";
+            int key_w = item == ACT_PLAY ? TextRun(0, 0, "START", 0, FACE_BOLD, 12, 1, false) + 16
+                                         : 24;
             int w = 16 + key_w + 10 + TextWidth(label, FACE_BOLD, FS_BUTTON) + 18;
+            item_w[item] = item_h[item] = 0;
+            if (item == ACT_CONTINUE && !can_continue) {
+                continue;
+            }
             item_x[item] = x;
             item_y[item] = BUTTON_Y;
             item_w[item] = w;
@@ -995,14 +1057,14 @@ static void Draw(void) {
             if (sel) {
                 FillRound(x - 4, BUTTON_Y - 4, w + 8, BUTTON_H + 8, 14, C_ACCENT, 110);
             }
-            if (i == 0) {
+            if (item == ACT_PLAY) {
                 FillRound(x, BUTTON_Y, w, BUTTON_H, 10, sel ? 0x6BE3BA : C_ACCENT, 255);
                 DrawKeycap(x + 16, cy, "START", C_ON_ACCENT, C_ACCENT);
                 DrawText(x + 16 + key_w + 10, BUTTON_Y + 28, label, C_ON_ACCENT, FACE_BOLD,
                          FS_BUTTON);
             } else {
                 FillRound(x, BUTTON_Y, w, BUTTON_H, 10, sel ? C_PANEL_HI : C_PANEL, 255);
-                DrawSymbol(x + 16 + 12, cy, SYM_TRIANGLE);
+                DrawSymbol(x + 16 + 12, cy, item == ACT_CONTINUE ? SYM_SQUARE : SYM_TRIANGLE);
                 DrawText(x + 16 + key_w + 10, BUTTON_Y + 28, label, C_TEXT, FACE_BOLD, FS_BUTTON);
             }
             x += w + 14;
@@ -1012,13 +1074,15 @@ static void Draw(void) {
             const char* change = "change";
             const char* reset = "defaults";
             int sel_w = TextRun(0, 0, "SELECT", 0, FACE_BOLD, 12, 1, false) + 16;
-            int total = 23 + 4 + 23 + 8 + TextWidth(change, FACE_REGULAR, FS_SMALL) + 22 + sel_w +
-                        8 + TextWidth(reset, FACE_REGULAR, FS_SMALL);
+            int symbols = can_continue ? 0 : 23 + 4 + 23 + 8 + TextWidth(change, FACE_REGULAR, FS_SMALL) + 22;
+            int total = symbols + sel_w + 8 + TextWidth(reset, FACE_REGULAR, FS_SMALL);
             int hx = LIST_X + LIST_W - total;
-            DrawSymbol(hx + 11, cy, SYM_CROSS);
-            DrawSymbol(hx + 23 + 4 + 11, cy, SYM_CIRCLE);
-            hx += 23 + 4 + 23 + 8;
-            hx += DrawText(hx, cy + 5, change, C_DIM, FACE_REGULAR, FS_SMALL) + 22;
+            if (!can_continue) {
+                DrawSymbol(hx + 11, cy, SYM_CROSS);
+                DrawSymbol(hx + 23 + 4 + 11, cy, SYM_CIRCLE);
+                hx += 23 + 4 + 23 + 8;
+                hx += DrawText(hx, cy + 5, change, C_DIM, FACE_REGULAR, FS_SMALL) + 22;
+            }
             hx += DrawKeycap(hx, cy, "SELECT", C_KEYCAP, C_DIM) + 8;
             DrawText(hx, cy + 5, reset, C_DIM, FACE_REGULAR, FS_SMALL);
         }
@@ -1040,21 +1104,25 @@ static int ItemAt(int x, int y) {
     return -1;
 }
 
-/* 1: play, 0: back to the LiveArea, -1: still in the menu */
+/* 1: play, 2: continue, 0: back to the LiveArea, -1: still in the menu */
 static int Activate(int item, int step) {
     if (item < OPT_COUNT) {
         int count = ValueCount(item);
         values[item] = (values[item] + step + count) % count;
         return -1;
     }
-    return item == ACT_PLAY ? 1 : 0;
+    return item == ACT_PLAY ? 1 : item == ACT_CONTINUE ? 2 : 0;
+}
+
+static bool Shown(int item) {
+    return item < OPT_COUNT ? Visible(item) : item != ACT_CONTINUE || can_continue;
 }
 
 /* the next item shown, up (-1) or down (+1) */
 static int NextItem(int item, int step) {
     do {
         item = (item + step + ITEM_COUNT) % ITEM_COUNT;
-    } while (item < OPT_COUNT && !Visible(item));
+    } while (!Shown(item));
     return item;
 }
 
@@ -1066,6 +1134,8 @@ int Vita_OptionsMenu(void) {
     bool touching = true, dirty = true;
     printf("[menu] options menu\n");
     LoadValues();
+    can_continue = Vita_CardContinueInfo(continue_text, sizeof(continue_text));
+    printf("[menu] continue: %s\n", can_continue ? continue_text : "no last save");
     if (!DisplayOpen() || !FontOpen()) {
         printf("[menu] no display or no font: the game starts\n");
         FontClose();
@@ -1114,14 +1184,19 @@ int Vita_OptionsMenu(void) {
             if (selected < OPT_COUNT || (pressed & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE))) {
                 result = Activate(selected, step);
             } else {
-                /* left/right between the two buttons */
-                selected = selected == ACT_PLAY ? ACT_LIVEAREA : ACT_PLAY;
+                /* left/right between the buttons */
+                do {
+                    selected = ACT_PLAY + (selected - ACT_PLAY + step + 3) % 3;
+                } while (!Shown(selected));
             }
             defaults_note = false;
             dirty = true;
         }
         if (pressed & SCE_CTRL_START) {
             result = 1;
+        }
+        if ((pressed & SCE_CTRL_SQUARE) && can_continue) {
+            result = 2;
         }
         if (pressed & SCE_CTRL_TRIANGLE) {
             result = 0;
@@ -1171,18 +1246,19 @@ int Vita_OptionsMenu(void) {
     }
     FontClose();
     DisplayClose();
-    printf("[menu] %s\n", result ? "start the game" : "back to the LiveArea");
+    printf("[menu] %s\n", result == 2 ? "continue" : result ? "start the game" : "back to the LiveArea");
     return result;
 }
 
-/* the LiveArea's options item started the application (psla:-options).
- * No button held at launch instead: the application sees no button during
- * its first second while one is held through the launch (measured with
- * Select on 2026-12-10), the system keeps them from it. */
-int Vita_OptionsRequested(void) {
+/* which LiveArea item started the application: Options (psla:-options) or
+ * Continue (psla:-continue). No button held at launch instead: the
+ * application sees no button during its first second while one is held
+ * through the launch (measured with Select on 2026-12-10), the system keeps
+ * them from it. */
+int Vita_LiveAreaRequest(void) {
     SceAppUtilInitParam init;
     SceAppUtilBootParam boot;
-    int requested = 0;
+    int requested = VITA_LIVEAREA_NONE;
     memset(&init, 0, sizeof(init));
     memset(&boot, 0, sizeof(boot));
     if (sceAppUtilInit(&init, &boot) >= 0) {
@@ -1193,7 +1269,9 @@ int Vita_OptionsRequested(void) {
             memset(parameter, 0, sizeof(parameter));
             sceAppUtilAppEventParseLiveArea(&event, parameter);
             printf("[vita] LiveArea parameter: %s\n", parameter);
-            requested = strstr(parameter, "-options") != NULL;
+            requested = strstr(parameter, "-options")    ? VITA_LIVEAREA_OPTIONS
+                        : strstr(parameter, "-continue") ? VITA_LIVEAREA_CONTINUE
+                                                         : VITA_LIVEAREA_NONE;
         }
         sceAppUtilShutdown();
     }

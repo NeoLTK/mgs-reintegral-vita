@@ -19,8 +19,9 @@
  * (the game reads it as the D-pad, libgv/pad.c AnalogStat). The third-person
  * camera leaves the right stick alone meanwhile.
  *
- * With the experimental third-person camera, a double tap in the centre of
- * the front screen cycles its follow modes (game/camera.c).
+ * Double taps in the centre of the front screen: on its left half they cycle
+ * the views (the game's cameras, third person near, far), on its right half
+ * the third-person follow modes (game/camera.c; an option turns them off).
  *
  * PSY-Z merges these bits into port 0 through the PSYZ_PLATFORM_PAD_HOOK hook
  * of sdl3_common.h. */
@@ -32,8 +33,6 @@
 #include <libetc.h>
 
 int vita_l2r2_rear;      /* --vita-l2r2-rear */
-int vita_camera_toggle;  /* double taps in the centre, taken by game/camera.c */
-extern int vita_camera_tps; /* vita_main.c */
 static unsigned touch_triggers; /* PADL2, PADR2: held by a touch at the last read */
 
 /* the panels report x in 0..1919 and y in 0..1087 (front: twice the
@@ -199,19 +198,24 @@ void Vita_LeftInput(int* x, int* y) {
     }
 }
 
-/* a double tap in the centre of the front screen (between the trigger
- * zones): two touches, each lifted within 0.3 s without sliding, the second
- * begun within 0.45 s of the first one's end */
+/* double taps in the centre of the front screen (between the trigger
+ * zones): its left half cycles the views, its right half the follow modes
+ * (game/camera.c; with the game's own cameras both cycle the views). A tap
+ * is a touch lifted within 0.3 s without sliding; the second one begins
+ * within 0.45 s of the first one's end, in the same half. */
 #define TAP_US 300000
 #define TAP_SLIDE 60 /* panel units: 30 screen pixels */
 #define DOUBLE_TAP_US 450000
 
-static int tap_id = -1; /* the touch being watched, or -1 */
-static int tap_x, tap_y, tap_slid;
+int vita_view_toggle;       /* double taps on the left of the centre, not taken yet */
+int vita_follow_toggle;     /* the same on the right */
+extern int vita_double_tap; /* vita_main.c: the option */
+static int tap_id = -1;     /* the touch being watched, or -1 */
+static int tap_x, tap_y, tap_slid, tap_half, last_half;
 static SceInt64 tap_start, tap_last;
 static int seen_ids[MAX_FINGERS], seen_count;
 
-static void CentreTaps(void) {
+static void CentreDoubleTaps(void) {
     SceTouchData touch;
     SceInt64 now = sceKernelGetProcessTimeWide();
     int ids[MAX_FINGERS], count = 0, still_down = 0;
@@ -241,17 +245,19 @@ static void CentreTaps(void) {
             tap_x = report->x;
             tap_y = report->y;
             tap_slid = 0;
+            tap_half = report->x >= PANEL_W / 2;
             tap_start = now;
             still_down = 1;
         }
     }
     if (tap_id >= 0 && !still_down) {
         if (!tap_slid && now - tap_start <= TAP_US) {
-            if (tap_last && tap_start - tap_last <= DOUBLE_TAP_US) {
-                ++vita_camera_toggle;
+            if (tap_last && tap_start - tap_last <= DOUBLE_TAP_US && tap_half == last_half) {
+                ++*(tap_half ? &vita_follow_toggle : &vita_view_toggle);
                 tap_last = 0;
             } else {
                 tap_last = now;
+                last_half = tap_half;
             }
         } else {
             tap_last = 0;
@@ -297,8 +303,8 @@ unsigned int Psyz_PlatformPadButtons(int port) {
     if (buttons & PADL2) {
         buttons |= RightStickAsDpad();
     }
-    if (vita_camera_tps) {
-        CentreTaps();
+    if (vita_double_tap) {
+        CentreDoubleTaps();
     }
     return buttons;
 }

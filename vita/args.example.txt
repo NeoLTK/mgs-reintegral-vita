@@ -20,13 +20,23 @@
 # --vita-l2r2-rear         L2/R2 on the rear touchpad (default: front screen edges)
 # --vita-touch-deadzone=N  front screen edges ignored for L2/R2: 0 off, 1 small (default),
 #                          2 medium, 3 large
-# --vita-camera-tps        EXPERIMENTAL: a camera behind Snake, turned with the right stick
+# --vita-camera-view=N     the view at start: 0 the game's cameras, 1 EXPERIMENTAL third
+#                          person behind Snake (right stick to turn it), 2 the same farther
+#                          (--vita-camera-tps, from earlier versions, is 1)
 # --vita-camera-speed=N    its turning speed, 1 to 4 (2: normal)
-# --vita-camera-follow=N   its follow: 1 classic, 2 no limit, 3 recentre, 4 smooth (in
-#                          game, a double tap in the middle of the front screen cycles them)
+# --vita-camera-follow=N   its follow: 1 classic, 2 no limit, 3 recentre, 4 smooth, 5 fluid
+# --vita-no-double-tap     no double taps in game (by default, on the left of the front
+#                          screen's centre they cycle the views, on its right the follow)
+# The pause menu (Start) changes these in game and writes them back here.
 #
 # --vita-stealth           for tests: the stealth camouflage in the inventory at every
 #                          area, a loaded game included (saving keeps it in the save)
+# --vita-card-root=DIR     for tests: memory cards (bu00, bu10) and lastsave.txt under DIR
+#                          instead of ux0:data/mgs, the player's saves left alone
+# --vita-test-continue     for tests: starts as the options menu's Continue does (the
+#                          last save used, from lastsave.txt)
+# --vita-test-livearea     for tests: with --vita-card-root, the LiveArea's Continue item
+#                          still follows the test card (shown only with a save on it)
 # --vita-selftest          self-test of the Vita layer, without the discs
 # --stage s00a             start directly at a stage (s00a: the dock)
 # --fast-loading 1         faster loading

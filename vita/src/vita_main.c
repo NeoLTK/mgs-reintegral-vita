@@ -128,7 +128,43 @@ static void ParseArgsFile(void) {
     printf("[vita] options read from " VITA_DATA_DIR "/args.txt\n");
 }
 
-static void BuildArguments(void) {
+static const char* VitaArgValue(const char* prefix);
+
+/* removes an option and its value from RE:INTEGRAL's command line */
+static void RemoveArg(const char* name) {
+    for (int i = 1; i < host_argc; ++i) {
+        if (strcmp(host_argv[i], name) == 0) {
+            int n = i + 1 < host_argc ? 2 : 1;
+            memmove(&host_argv[i], &host_argv[i + n], (size_t)(host_argc - i - n) * sizeof(host_argv[0]));
+            host_argc -= n;
+            --i;
+        }
+    }
+}
+
+/* the options menu's Continue (or --vita-test-continue): the last save used
+ * (vita_card.c), booted by RE:INTEGRAL's --load-checkpoint, which starts
+ * from the title stage only. Without a valid save the game starts as usual. */
+#define CONTINUE_PATH VITA_DATA_DIR "/continue.bin"
+
+static void AddContinue(void) {
+    int disc = Vita_CardPrepareContinue(CONTINUE_PATH);
+    if (!disc) {
+        printf("[vita] continue: no valid last save, the game starts as usual\n");
+        return;
+    }
+    if (disc == 2 && !HasArg("--disc-two")) {
+        printf("[vita] continue: the last save needs Disc 2, the game starts as usual\n");
+        Vita_CardCancelContinue();
+        return;
+    }
+    RemoveArg("--stage");
+    RemoveArg("--stage-map");
+    AddArg("--load-checkpoint");
+    AddArg(CONTINUE_PATH);
+}
+
+static void BuildArguments(int continuing) {
     host_argc = 0;
     AddArg("mgs-integral-vita");
     ParseArgsFile();
@@ -136,6 +172,8 @@ static void BuildArguments(void) {
         host_argv[host_argc] = NULL;
         return;
     }
+    /* tests: memory cards of their own, the player's saves left alone */
+    Vita_CardSetRoot(VitaArgValue("--vita-card-root="));
     if (!HasArg("--disc")) {
         AddArg("--disc");
         AddArg(VITA_DATA_DIR "/disc1.cue");
@@ -143,6 +181,9 @@ static void BuildArguments(void) {
     if (!HasArg("--disc-two") && FileExists(VITA_DATA_DIR "/disc2.cue")) {
         AddArg("--disc-two");
         AddArg(VITA_DATA_DIR "/disc2.cue");
+    }
+    if (continuing || HasArg("--vita-test-continue")) {
+        AddContinue();
     }
     host_argv[host_argc] = NULL;
 }
@@ -195,9 +236,14 @@ extern int vita_gxm_scale_override __attribute__((weak));
 extern int vita_gxm_vram_cdram __attribute__((weak));
 
 int vita_test_codec_skip; /* --vita-test-codec-skip (menu/radio.c) */
-int vita_camera_tps;      /* --vita-camera-tps: experimental, game/camera.c */
+/* the view (game/camera.c): 0 the game's own cameras, 1 third person (the
+ * near distance), 2 third person, farther (--vita-camera-view=N; the earlier
+ * --vita-camera-tps is 1). Double taps on the front screen (vita_input.c) or
+ * the pause menu (vita_pause.c) change it while playing. */
+int vita_camera_view;
+int vita_double_tap = 1;   /* the double taps (--vita-no-double-tap: off) */
 int vita_camera_speed = 2; /* --vita-camera-speed=1..4 */
-int vita_camera_follow = 1; /* --vita-camera-follow=1..4: classic, no limit, recentre, smooth */
+int vita_camera_follow = 1; /* --vita-camera-follow=1..5: classic, no limit, recentre, smooth, fluid */
 int vita_stealth;           /* --vita-stealth: the stealth camouflage, for tests (game/gamed.c) */
 int vita_test_stealth_only; /* --vita-test-stealth-only: and no other item */
 int vita_touch_deadzone = 1; /* --vita-touch-deadzone=0..3: the screen's edges ignored for L2/R2 */
@@ -314,7 +360,16 @@ static int HostMain(void) {
     }
     /* experimental: a camera behind Snake (game/camera.c VitaTpsCamera) */
     if (HasArg("--vita-camera-tps")) {
-        vita_camera_tps = 1;
+        vita_camera_view = 1;
+    }
+    {
+        const char* view = VitaArgValue("--vita-camera-view=");
+        if (view && view[0] >= '0' && view[0] <= '2' && !view[1]) {
+            vita_camera_view = view[0] - '0';
+        }
+    }
+    if (HasArg("--vita-no-double-tap")) {
+        vita_double_tap = 0;
     }
     {
         const char* speed = VitaArgValue("--vita-camera-speed=");
@@ -335,10 +390,10 @@ static int HostMain(void) {
         }
     }
     {
-        /* a double tap in the centre of the front screen cycles them in game
-           (vita_input.c); --vita-camera-follow-manual was the classic one */
+        /* the pause menu changes it in game (vita_pause.c);
+           --vita-camera-follow-manual was the classic one */
         const char* follow = VitaArgValue("--vita-camera-follow=");
-        if (follow && follow[0] >= '1' && follow[0] <= '4' && !follow[1]) {
+        if (follow && follow[0] >= '1' && follow[0] <= '5' && !follow[1]) {
             vita_camera_follow = follow[0] - '0';
         }
     }
@@ -365,7 +420,7 @@ static int HostMain(void) {
 
 int main(int argc, char** argv) {
     SceKernelFreeMemorySizeInfo memory = {.size = sizeof(memory)};
-    int code;
+    int code, choice = 1, request;
     (void)argc;
     (void)argv;
 
@@ -384,14 +439,25 @@ int main(int argc, char** argv) {
 
     SDL_SetMainReady();
     SDL_SetLogOutputFunction(LogToStdout, NULL);
-    /* the options menu edits args.txt before it is read */
-    if (Vita_OptionsRequested() && !Vita_OptionsMenu()) {
+    /* the LiveArea's items: Options opens the menu, which edits args.txt
+     * before it is read; Continue starts at the last save used */
+    request = Vita_LiveAreaRequest();
+    if (request == VITA_LIVEAREA_OPTIONS && !(choice = Vita_OptionsMenu())) {
         printf("[vita] back to the LiveArea\n");
         Vita_LogFlush();
         sceKernelExitProcess(0);
         return 0;
     }
-    BuildArguments();
+    if (request == VITA_LIVEAREA_CONTINUE) {
+        choice = 2;
+    }
+    BuildArguments(choice == 2);
+    /* the LiveArea's Continue item, shown only with a save to continue */
+    {
+        extern int vita_test_livearea;
+        vita_test_livearea = HasArg("--vita-test-livearea");
+        Vita_LiveAreaSyncContinue();
+    }
     code = Vita_ThreadsRunHost(HostMain);
     printf("[vita] exit %d\n", code);
     Vita_LogFlush();

@@ -69,16 +69,20 @@ index c6f0101088ce4736e205292a0b12e44e13cc816d..30018472c9ff87a8cf334943093d62e9
      work->field_A44 = work->control.mov;
      work->field_A60 = work->control.mov;
 diff --git a/source/game/camera.c b/source/game/camera.c
-index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..e2f8a05b451a4aeb76cb2278ee6fa42ba05d1d7a 100644
+index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..dfb9dcb271a8384d3f63cabd784f15fe563ae77b 100644
 --- a/source/game/camera.c
 +++ b/source/game/camera.c
-@@ -921,6 +921,279 @@ void GM_PanCamera(SVECTOR *pan)
+@@ -921,6 +921,464 @@ void GM_PanCamera(SVECTOR *pan)
      GV_AddVec3(&svec_800ABA88, pan, &svec_800ABA88);
  }
  
 +#ifdef __vita__
-+/* Experimental third-person camera (Vita port, --vita-camera-tps from the
-+ * options menu): behind Snake instead of the stage's cameras. The right
++/* Experimental third-person camera (Vita port; the view comes from the
++ * options menu, the pause menu or a double tap on the left of the front
++ * screen's centre, which cycles the game's cameras, near, far): behind Snake
++ * instead of the stage's cameras, at the near distance or a third farther.
++ * A double tap on the right of the centre cycles the follow modes below
++ * (with the game's cameras, the views too: no hidden change). The right
 + * stick turns it and tilts it; the left stick moves Snake relative to it, as
 + * the rotating cameras of some areas do (the pad origin follows the camera).
 + * A wall between Snake and the camera brings it in front of the wall (the
@@ -86,8 +90,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..e2f8a05b451a4aeb76cb2278ee6fa42b
 + * cut-ins, demos, the wall-hugging view and whenever the player has no
 + * control.
 + *
-+ * Follow (--vita-camera-follow=N; a double tap in the centre of the front
-+ * screen cycles them in game and shows the name for two seconds):
++ * Follow (--vita-camera-follow=N, or the pause menu, vita/src/vita_pause.c):
 + *  1 classic: while Snake moves and the right stick rests, the camera eases
 + *    back behind him (a 24th of the gap per frame), within 105 degrees only.
 + *  2 no limit: the same at any angle. Coming straight at the camera, Snake
@@ -103,17 +106,19 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..e2f8a05b451a4aeb76cb2278ee6fa42b
 + * Back against a wall the stage's corner view takes over, the controls keep
 + * the third-person frame (he stays there while the stick pushes into the
 + * wall); when Snake leaves the wall the camera comes back where it was. */
-+extern int vita_camera_tps;
++extern int vita_camera_view;   /* 0 the game's cameras, 1 near, 2 far */
 +extern int vita_camera_speed;  /* 1..4, 2 by default (--vita-camera-speed=N) */
-+extern int vita_camera_follow; /* 1..4 (--vita-camera-follow=N) */
-+extern int vita_camera_toggle; /* double taps not handled yet (vita_input.c) */
++extern int vita_camera_follow; /* 1..5 (--vita-camera-follow=N) */
++extern int vita_view_toggle;   /* double taps not handled yet (vita_input.c): */
++extern int vita_follow_toggle; /* the centre's left half, its right half */
 +void Vita_RightStick(int *x, int *y); /* -128..127 each, 0 in the dead zone */
 +void Vita_LeftInput(int *x, int *y);  /* the left stick or the D-pad, the same way */
 +void MENU_Locate(int xpos, int ypos, int flags);
 +void MENU_Color(int r, int g, int b);
 +int  MENU_Printf(const char *fmt, ...);
 +
-+#define TPS_TRACK        2400 /* from the point looked at */
++#define TPS_TRACK        2400 /* from the point looked at (near) */
++#define TPS_TRACK_FAR    3200 /* far: a third farther */
 +#define TPS_HEIGHT       250  /* the point looked at, above the eyes */
 +#define TPS_PITCH        120  /* about 10 degrees down */
 +#define TPS_PITCH_MIN    ( -150 )
@@ -125,7 +130,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..e2f8a05b451a4aeb76cb2278ee6fa42b
 +#define TPS_FACING_BACK  1365 /* smooth: stopped more than 120 degrees off... */
 +#define TPS_STOP_FRAMES  4    /* ...for 4 frames: the camera swings behind */
 +#define TPS_SWING        5    /* that swing: a fifth of the gap per frame */
-+#define TPS_LABEL_FRAMES 60   /* the follow's name after a double tap: 2 s */
++#define TPS_LABEL_FRAMES 60   /* the name shown after a double tap: 2 s */
 +
 +static int     tps_active;
 +static int     tps_resume;   /* left for the wall-hugging view: come back as it was */
@@ -137,11 +142,149 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..e2f8a05b451a4aeb76cb2278ee6fa42b
 +static int     tps_moved;    /* smooth: the left stick was held (a stop to come) */
 +static int     tps_still;    /* smooth: frames since it was released */
 +static int     tps_swing;    /* smooth: swinging behind Snake after a stop */
-+static int     tps_label;    /* frames left showing the follow's name */
++static int     tps_label;    /* frames left showing tps_label_text */
++static const char *tps_label_text;
 +
-+#define TPS_FOLLOWS 4
++#define TPS_FOLLOWS 5
++#define TPS_VIEWS   3
++static const char *const tps_view_names[TPS_VIEWS] = {"VIEW ORIGINAL", "VIEW NEAR", "VIEW FAR"};
 +static const char *const tps_follow_names[TPS_FOLLOWS] = {
-+    "CAMERA V1 CLASSIC", "CAMERA V2 NO LIMIT", "CAMERA V3 RECENTRE", "CAMERA V4 SMOOTH"};
++    "FOLLOW V1 CLASSIC", "FOLLOW V2 NO LIMIT", "FOLLOW V3 RECENTRE", "FOLLOW V4 SMOOTH",
++    "FOLLOW V5 FLUID"};
++
++/* Fluid (5): a chase camera in seconds rather than frames (GV_PassageTime):
++   - the point it looks at is Snake's, smoothed and a little ahead of him
++     when he moves (an estimate of his position and speed);
++   - it follows his path: the direction it wants is the one from a point on
++     its own axis, at least 4 m behind him, to him; moving sideways turns it;
++   - it is drawn behind his facing in proportion to his speed, at most 57
++     degrees a second, and not at all past 170 degrees (a half-turn walks
++     towards it instead of flipping it), nor when he only turns on the spot;
++   - its turning is a speed eased towards what it wants (and the right
++     stick's, added) over 90 ms: no jolt when he starts or stops, nor when
++     the stick is let go. */
++#include <math.h>
++
++#define V5_TAU_POS    0.039f  /* s: the point looked at */
++#define V5_TAU_VEL    0.090f  /* s: Snake's estimated speed */
++#define V5_TAU_TURN   0.090f  /* s: the camera's turning speed */
++#define V5_PULL_GAIN  15.0f   /* /s at a run: drawn behind his facing */
++#define V5_PULL_CAP   648.0f  /* units/s: 57 degrees a second */
++#define V5_PULL_CUT   1934    /* 170 degrees */
++#define V5_TURN_CAP   3254.0f /* units/s: 286 degrees a second */
++#define V5_TURN_FLOOR 3.0f    /* units/s: slower is still */
++#define V5_RUN        1000.0f /* units/s: Snake's speed taken as a run */
++#define V5_BEHIND     4000.0f /* the axis point, at least this far behind him */
++#define V5_JUMP       3000.0f /* farther in one frame: a new place, start again */
++
++static int   v5_valid;
++static float v5_yaw;       /* 0..4096 */
++static float v5_turn;      /* units/s */
++static float v5_pos[3];    /* the point looked at */
++static float v5_vel[3];    /* its speed, units/s */
++static float v5_axis[2];   /* x, z of the point behind Snake on the camera's axis */
++
++static float V5Angle(float yaw) { return yaw * (6.28318531f / 4096.0f); }
++
++/* the point behind Snake on the camera's axis, for the next frame */
++static void V5Axis(int track)
++{
++    float behind = (float)track > V5_BEHIND ? (float)track : V5_BEHIND;
++
++    v5_axis[0] = v5_pos[0] - behind * sinf(V5Angle(v5_yaw));
++    v5_axis[1] = v5_pos[2] - behind * cosf(V5Angle(v5_yaw));
++}
++
++/* one frame of the fluid follow: the point looked at and the yaw */
++static void V5Follow(SVECTOR *eye, int facing, int manual, int track)
++{
++    int   frames = GV_PassageTime < 1 ? 1 : GV_PassageTime > 4 ? 4 : GV_PassageTime;
++    float t = frames / 60.0f, a, want, gap, pull, speed, turn, dx, dy, dz;
++    float ahead[3], next[3];
++    int   i;
++
++    dx = eye->vx - v5_pos[0];
++    dy = eye->vy - v5_pos[1];
++    dz = eye->vz - v5_pos[2];
++    if (!v5_valid || dx * dx + dy * dy + dz * dz > V5_JUMP * V5_JUMP)
++    {
++        v5_valid = 1;
++        v5_yaw = (float)tps_yaw;
++        v5_turn = 0.0f;
++        v5_pos[0] = eye->vx;
++        v5_pos[1] = eye->vy;
++        v5_pos[2] = eye->vz;
++        v5_vel[0] = v5_vel[1] = v5_vel[2] = 0.0f;
++        V5Axis(track);
++    }
++
++    /* the point looked at: Snake, smoothed, a little ahead when he moves */
++    a = expf(-t / V5_TAU_POS);
++    ahead[0] = eye->vx;
++    ahead[1] = eye->vy;
++    ahead[2] = eye->vz;
++    for (i = 0; i < 3; i++)
++    {
++        next[i] = (1.0f - a) * ahead[i] + a * (v5_pos[i] + v5_vel[i] * t);
++    }
++    a = expf(-t / V5_TAU_VEL);
++    for (i = 0; i < 3; i++)
++    {
++        v5_vel[i] = a * v5_vel[i] + (1.0f - a) * (next[i] - v5_pos[i]) / t;
++        v5_pos[i] = next[i];
++    }
++
++    /* the yaw wanted: along his path, from the axis point to him */
++    dx = v5_pos[0] - v5_axis[0];
++    dz = v5_pos[2] - v5_axis[1];
++    want = atan2f(dx, dz) * (4096.0f / 6.28318531f);
++
++    /* drawn behind his facing, in proportion to his speed */
++    gap = (float)GV_DiffDirS((int)want & 0xFFF, facing);
++    if (gap > -V5_PULL_CUT && gap < V5_PULL_CUT)
++    {
++        speed = sqrtf((float)GM_PlayerControl->step.vx * GM_PlayerControl->step.vx +
++                      (float)GM_PlayerControl->step.vz * GM_PlayerControl->step.vz) / t;
++        speed = speed / V5_RUN;
++        pull = gap * V5_PULL_GAIN * (speed > 1.0f ? 1.0f : speed) * t;
++        if (pull > V5_PULL_CAP * t)
++        {
++            pull = V5_PULL_CAP * t;
++        }
++        else if (pull < -V5_PULL_CAP * t)
++        {
++            pull = -V5_PULL_CAP * t;
++        }
++        want += pull;
++    }
++
++    /* turning as a speed: towards the yaw wanted, plus the right stick */
++    gap = want - v5_yaw;
++    gap -= 4096.0f * floorf((gap + 2048.0f) / 4096.0f);
++    turn = gap / (t > 0.02f ? t : 0.02f);
++    if (turn > V5_TURN_CAP)
++    {
++        turn = V5_TURN_CAP;
++    }
++    else if (turn < -V5_TURN_CAP)
++    {
++        turn = -V5_TURN_CAP;
++    }
++    turn += manual / t;
++    a = expf(-t / V5_TAU_TURN);
++    v5_turn = a * v5_turn + (1.0f - a) * turn;
++    if (v5_turn > -V5_TURN_FLOOR && v5_turn < V5_TURN_FLOOR)
++    {
++        v5_turn = 0.0f;
++    }
++    v5_yaw += v5_turn * t;
++    v5_yaw -= 4096.0f * floorf(v5_yaw / 4096.0f);
++    tps_yaw = (int)v5_yaw & 0xFFF;
++
++    tps_target.vx = (short)v5_pos[0];
++    tps_target.vy = (short)v5_pos[1];
++    tps_target.vz = (short)v5_pos[2];
++}
 +
 +/* TPS_ON: the third-person camera; TPS_WALL: Snake against a wall, the
 +   stage's view with the third-person controls; TPS_OFF: the stage's camera */
@@ -149,7 +292,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..e2f8a05b451a4aeb76cb2278ee6fa42b
 +
 +static int TpsMode(void)
 +{
-+    if (!vita_camera_tps || !GM_PlayerControl || !GM_PlayerControl->map ||
++    if (!vita_camera_view || !GM_PlayerControl || !GM_PlayerControl->map ||
 +        GM_Camera.first_person != 0 || (GM_Camera.flag & 0x100) ||
 +        (GM_GameStatus & (STATE_DEMO | STATE_PADDEMO | STATE_PADRELEASE |
 +                          STATE_CUT_IN | STATE_GAME_OVER)) ||
@@ -171,10 +314,11 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..e2f8a05b451a4aeb76cb2278ee6fa42b
 +    return diff < 0 ? -step : step;
 +}
 +
-+/* the follow's name at the top of the screen, in the game's font */
++/* the new view's or follow's name at the top of the screen, in the game's
++   font */
 +static void TpsShowLabel(void)
 +{
-+    const char *name = tps_follow_names[vita_camera_follow - 1];
++    const char *name = tps_label_text;
 +    const char *c;
 +    int         width = 0;
 +
@@ -194,17 +338,56 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..e2f8a05b451a4aeb76cb2278ee6fa42b
 +{
 +    SVECTOR rot, dir, want, hit, eye;
 +    int     sx, sy, lx, ly, track, len, diff, step, speed, origin, manual;
-+    int     facing, mode, moving;
++    int     facing, mode, moving, distance, wall;
 +
 +    if (GV_PauseLevel != 0)
 +    {
-+        vita_camera_toggle = 0;
++        vita_view_toggle = 0;
++        vita_follow_toggle = 0;
 +        return; /* menus: Act leaves the last view as it is */
++    }
++    if (vita_camera_view < 0 || vita_camera_view >= TPS_VIEWS)
++    {
++        vita_camera_view = 0;
++    }
++    if (vita_camera_follow < 1 || vita_camera_follow > TPS_FOLLOWS)
++    {
++        vita_camera_follow = 1;
++    }
++    for (; vita_view_toggle > 0 || vita_follow_toggle > 0; tps_label = TPS_LABEL_FRAMES)
++    {
++        if (vita_follow_toggle > 0 && vita_camera_view != 0)
++        {
++            vita_follow_toggle--;
++            vita_camera_follow = vita_camera_follow % TPS_FOLLOWS + 1;
++            tps_swing = 0;
++            v5_valid = 0;
++            tps_label_text = tps_follow_names[vita_camera_follow - 1];
++            printf("[camera] follow %d\n", vita_camera_follow);
++            continue;
++        }
++        /* the views (with the game's cameras the follow means nothing:
++           its double tap changes the view too) */
++        if (vita_view_toggle > 0)
++        {
++            vita_view_toggle--;
++        }
++        else
++        {
++            vita_follow_toggle--;
++        }
++        vita_camera_view = (vita_camera_view + 1) % TPS_VIEWS;
++        tps_label_text = tps_view_names[vita_camera_view];
++        printf("[camera] view %d\n", vita_camera_view);
++    }
++    if (tps_label > 0)
++    {
++        tps_label--;
++        TpsShowLabel();
 +    }
 +    mode = TpsMode();
 +    if (mode != TPS_ON)
 +    {
-+        vita_camera_toggle = 0; /* only while the camera is behind Snake */
 +        if (tps_active)
 +        {
 +            tps_active = 0;
@@ -230,18 +413,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..e2f8a05b451a4aeb76cb2278ee6fa42b
 +        return;
 +    }
 +
-+    if (vita_camera_follow < 1 || vita_camera_follow > TPS_FOLLOWS)
-+    {
-+        vita_camera_follow = 1;
-+    }
-+    while (vita_camera_toggle > 0)
-+    {
-+        vita_camera_toggle--;
-+        vita_camera_follow = vita_camera_follow % TPS_FOLLOWS + 1;
-+        tps_label = TPS_LABEL_FRAMES;
-+        tps_swing = 0;
-+        printf("[camera] follow %d\n", vita_camera_follow);
-+    }
++    distance = vita_camera_view == 2 ? TPS_TRACK_FAR : TPS_TRACK;
 +
 +    eye = GM_SnakeCamera.position;
 +    eye.vy += TPS_HEIGHT;
@@ -254,11 +426,12 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..e2f8a05b451a4aeb76cb2278ee6fa42b
 +            tps_pitch = TPS_PITCH;
 +        }
 +        tps_resume = 0;
-+        tps_track = TPS_TRACK;
++        tps_track = distance;
 +        tps_target = eye;
 +        tps_moved = 0;
 +        tps_still = 0;
 +        tps_swing = 0;
++        v5_valid = 0;
 +    }
 +
 +    /* the player's own turning, at the chosen speed (60, 100, 150, 200 %) */
@@ -266,12 +439,19 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..e2f8a05b451a4aeb76cb2278ee6fa42b
 +          : vita_camera_speed >= 4 ? 200 : 100;
 +    Vita_RightStick(&sx, &sy);
 +    manual = -sx * speed / 300; /* stick right: the view turns right */
-+    tps_yaw = (tps_yaw + manual) & 0xFFF;
++    if (vita_camera_follow != 5) /* fluid: through its turning speed */
++    {
++        tps_yaw = (tps_yaw + manual) & 0xFFF;
++    }
 +    tps_pitch = camera_clamp(tps_pitch + sy * speed / 800, TPS_PITCH_MIN, TPS_PITCH_MAX);
 +
 +    moving = (GM_PlayerStatus & PLAYER_MOVE) != 0;
 +    diff = GV_DiffDirS(tps_yaw, facing);
-+    if (vita_camera_follow <= 2)
++    if (vita_camera_follow == 5)
++    {
++        V5Follow(&eye, facing, manual, tps_track);
++    }
++    else if (vita_camera_follow <= 2)
 +    {
 +        /* classic, and the same without its limit */
 +        if (sx == 0 && moving &&
@@ -314,12 +494,16 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..e2f8a05b451a4aeb76cb2278ee6fa42b
 +        tps_yaw = (tps_yaw + step) & 0xFFF;
 +    }
 +    origin = tps_yaw + 2048; /* as the rotating cameras do (sub_8002ED68) */
-+    GV_NearExp2V(&tps_target, &eye, 3);
++    if (vita_camera_follow != 5) /* fluid: its own point looked at */
++    {
++        GV_NearExp2V(&tps_target, &eye, 3);
++    }
 +
 +    rot.vx = tps_pitch;
 +    rot.vy = tps_yaw;
 +    rot.vz = 0;
-+    track = TPS_TRACK;
++    track = distance;
++    wall = 0;
 +    GV_DirVec3(&rot, track, &dir);
 +    SaturatedSub(&tps_target, &dir, &want);
 +    if (HZD_OnlineHazardCheck(GM_PlayerControl->map->hzd, &tps_target, &want, HZD_CHK_ALL,
@@ -329,30 +513,31 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..e2f8a05b451a4aeb76cb2278ee6fa42b
 +        GV_SubVec3(&hit, &tps_target, &hit);
 +        len = GV_VecLen3(&hit) - TPS_WALL_GAP;
 +        track = len < TPS_NEAR ? TPS_NEAR : len;
++        wall = 1;
 +    }
-+    /* a wall closes in at once, the camera backs off gently */
-+    tps_track = track < tps_track ? track : GV_NearExp4(tps_track, track);
++    /* a wall closes in at once; otherwise (backing off, another view) the
++       camera eases to its distance */
++    tps_track = wall && track < tps_track ? track : GV_NearExp4(tps_track, track);
 +
 +    GV_DirVec3(&rot, tps_track, &dir);
 +    SaturatedSub(&tps_target, &dir, &gUnkCameraStruct2_800B7868.position);
 +    gUnkCameraStruct2_800B7868.target = tps_target;
 +    gUnkCameraStruct2_800B7868.rotate = rot;
 +    gUnkCameraStruct2_800B7868.track = tps_track;
++    if (vita_camera_follow == 5)
++    {
++        V5Axis(tps_track); /* the next frame's reference */
++    }
 +    tps_origin = origin & 0xFFF;
 +    GV_OriginPadSystem(origin);
 +    tps_active = 1;
-+    if (tps_label > 0)
-+    {
-+        tps_label--;
-+        TpsShowLabel();
-+    }
 +}
 +#endif
 +
  static void Act(GV_ACT *work)
  {
      int changed;
-@@ -960,6 +1233,9 @@ static void Act(GV_ACT *work)
+@@ -960,6 +1418,9 @@ static void Act(GV_ACT *work)
              camera_act_helper4_8002F78C();
          }
  
@@ -363,10 +548,81 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..e2f8a05b451a4aeb76cb2278ee6fa42b
              &gUnkCameraStruct2_800B7868.position,
              &gUnkCameraStruct2_800B7868.target,
 diff --git a/source/game/gamed.c b/source/game/gamed.c
-index 53871f60828ac1400a76f1fa0f8acbbcc3b383bc..aca9a576c1a27e012b7070d69f1579429523063a 100644
+index 53871f60828ac1400a76f1fa0f8acbbcc3b383bc..45e1f635e15687cbc59d1c7de39225cf363697ae 100644
 --- a/source/game/gamed.c
 +++ b/source/game/gamed.c
-@@ -421,6 +421,47 @@ static void Act(Work *work)
+@@ -239,6 +239,70 @@ static void GM_ShowPauseScreen(void)
+     MENU_AreaNameWrite(areaName);
+ }
+ 
++#ifdef __vita__
++/* The game's side of the Vita pause menu's actions (vita/src/vita_pause.c
++ * and vita_card.c). The quick save and the quick load are memory card saves
++ * of the game's own (menu/datasave.c Vita_MakeGameSave): a load resumes at
++ * the last area entry, as from a Codec save. */
++#define VITA_SAVE_LINKVR 64 /* SAVE_FILE: its link variables (GM_GameLevel is [1]) */
++
++/* 1 when a save can be made: the player in control of a loaded stage, no
++ * demo, no game over */
++int Vita_GameSaveReady(void)
++{
++    return GM_LoadComplete == 1 && GM_LoadRequest == 0 && GM_PlayerControl &&
++           !(GM_GameStatus & (STATE_DEMO | STATE_GAME_OVER));
++}
++
++/* Loads the save in save_file (a SAVE_FILE, 0xA40 bytes): 1 loading, 0 an
++ * invalid save, -1 one of another difficulty or costume (its resident data
++ * differ from what is loaded) */
++int Vita_GameLoad(char *save_file)
++{
++    short *linkvars = (short *)(save_file + VITA_SAVE_LINKVR);
++
++    if (linkvars[1] != GM_GameLevel || ((linkvars[2] ^ GM_Configuration) & GM_CONFIG_TUXEDO))
++    {
++        return -1;
++    }
++    if (!GCL_SetLoadFile(save_file)) /* checks the CRC first */
++    {
++        return 0;
++    }
++    GM_HidePauseScreen();
++    GM_StreamPlayStop();
++    GCL_RestoreVar();
++    MgsBonusItemsKeepLoadedInventory();
++    GM_LoadRequest = 1;
++    printf("[vita] quick load: %s\n", GM_GetArea(0));
++    return 1;
++}
++
++/* back to the title screen, as Exit does after a game over (game/over.c) */
++void Vita_ReturnToTitle(void)
++{
++    char *stage;
++
++    GM_HidePauseScreen();
++    GM_StreamPlayStop();
++    if ((GM_Configuration & GM_CONFIG_TUXEDO) || (GM_GameLevel == GM_LEVEL_VERYEASY))
++    {
++        GV_InitResidentMemory();
++        GV_InitCacheSystem();
++        DG_ClearResidentTexture();
++        stage = "init";
++        GM_Configuration &= ~GM_CONFIG_TUXEDO;
++    }
++    else
++    {
++        stage = "title";
++    }
++    GM_SetArea(GV_StrCode(stage), stage);
++    GM_LoadRequest = 0x81;
++    printf("[vita] back to the title screen\n");
++}
++#endif
++
+ static void GM_TogglePauseScreen(void)
+ {
+     int var1;
+@@ -421,6 +485,47 @@ static void Act(Work *work)
  
  #ifdef MGS_NATIVE
          MgsBonusItemsApply(GM_GetArea(0));
@@ -455,10 +711,58 @@ index 2ce17e256ac63b1d2e4e653890e89bbdc56d6bcc..559f74422e5bd35738b92b05e10b5b45
          v |= ~((1 << y) - 1);   \
      }                           \
 diff --git a/source/game/script.c b/source/game/script.c
-index 628d3b04f774192c5cc7628ab539f53763a3a32d..db704503dc168b2cc11a54ae7810167f319e3e0d 100644
+index 628d3b04f774192c5cc7628ab539f53763a3a32d..d3c280542069afcefd0407ceaba02c0b1404d05a 100644
 --- a/source/game/script.c
 +++ b/source/game/script.c
-@@ -757,7 +757,9 @@ static int SystemCmd(char *top)
+@@ -29,6 +29,12 @@ STATIC int  SECTION(".sbss") GM_ScriptCurrentMap;
+ STATIC int  SECTION(".sbss") gBindsCount_800ABA64;
+ 
+ extern char *GM_StageName;
++
++#ifdef __vita__
++/* the save that the pause menu's quick save replaces (vita/src/vita_card.c) */
++void Vita_CardNewGame(void);
++void Vita_CardContinued(void);
++#endif
+ #ifndef __psyz
+ char         SECTION(".sbss") * GM_StageName;
+ #endif
+@@ -511,6 +517,9 @@ static int StartCmd(char *top)
+         GCL_InitVar();
+         MENU_InitRadioMemory();
+         gTotalFrameTime = 0;
++#ifdef __vita__
++        Vita_CardNewGame(); /* no save for the quick save to replace */
++#endif
+     }
+ 
+     if (GCL_GetOption('d')) // demo (1 to use demo.gcx instead of scenerio.gcx)
+@@ -523,6 +532,9 @@ static int StartCmd(char *top)
+         GCL_InitClearVar();
+         MENU_InitRadioMemory();
+         gTotalFrameTime = 0;
++#ifdef __vita__
++        Vita_CardNewGame();
++#endif
+     }
+     return GCL_OK;
+ }
+@@ -543,6 +555,14 @@ static int LoadCmd(char *top)
+     }
+     if (checkpoint_boot)
+     {
++#ifdef __vita__
++        /* No player has existed yet in this process, and a stage's script
++         * can ask for the player's pose (func -s) before creating one, as
++         * the dock's does: mgs_player.c would stop the game. The pose the
++         * save restored stands in for the last one. */
++        MgsNativeRememberPlayerPose(GM_PlayerPosX, GM_PlayerPosY, GM_PlayerPosZ, 0);
++        Vita_CardContinued(); /* the options menu's Continue booted its save */
++#endif
+         return GCL_OK;
+     }
+     stage = (char *)MgsNativeBootStage(stage);
+@@ -757,7 +777,9 @@ static int SystemCmd(char *top)
  
      int i, proc;
  
@@ -484,10 +788,60 @@ index e71e1af7c2642164da59d9c4ef01a8efc2f78d48..36b7f2b7e9056a909fbdfbc064431d84
      }
  
 diff --git a/source/menu/datasave.c b/source/menu/datasave.c
-index aa57dacd84d6308415ead80cc401ce34bae05c63..4ba89825c12f857b104144f44a45eb2f9e200ca1 100644
+index aa57dacd84d6308415ead80cc401ce34bae05c63..3b70b0d6c60ae0a59dd7fdd2da22031a04095594 100644
 --- a/source/menu/datasave.c
 +++ b/source/menu/datasave.c
-@@ -936,7 +936,9 @@ STATIC void menu_radio_do_file_mode_helper2_8004A87C(int idx, int param_2, int p
+@@ -45,6 +45,13 @@ int                         SECTION(".sbss") dword_800ABB94;
+ 
+ extern char *MGS_MemoryCardName; /* in main.c */
+ 
++#ifdef __vita__
++/* the save that the pause menu's quick save replaces (vita/src/vita_card.c) */
++void Vita_CardWritten(int port, const char *name);
++void Vita_CardLoaded(int port, const char *name);
++void Vita_CardErased(int port, const char *name);
++#endif
++
+ extern char aRequestX[];
+ extern char aResultX[];
+ 
+@@ -264,6 +271,12 @@ STATIC int saveFile_8004983C(MEMCARD *pMemcard)
+         }
+     }
+ 
++#ifdef __vita__
++    if (success && data_info->field_0[0] == 'G')
++    {
++        Vita_CardWritten(pMemcard->port, memoryCardFileName);
++    }
++#endif
+     GV_FreeMemory(GV_PACKET_MEMORY0, buffer);
+     GM_PadResetDisable = FALSE;
+     return success;
+@@ -379,6 +392,12 @@ STATIC int loadFile_80049CE8(MEMCARD *pMemcard, int idx)
+         }
+     }
+ 
++#ifdef __vita__
++    if (success && data_info->field_0[0] == 'G')
++    {
++        Vita_CardLoaded(pMemcard->port, pMemcard->files[idx].name);
++    }
++#endif
+     GV_FreeMemory(GV_PACKET_MEMORY0, buf);
+     GM_PadResetDisable = FALSE;
+     return success;
+@@ -720,6 +739,9 @@ loop_52:
+                         init_file_mode_helper_helper_helper3_80049E94(0x45000003);
+                         goto block_72;
+                     }
++#ifdef __vita__
++                    Vita_CardErased(dword_800AB6FC, pMemcard->files[fidx].name);
++#endif
+ 
+                     pMemcard = memcard_files(dword_800AB6FC);
+                     mcd_last_file_800ABB68[dword_800AB6FC] = pMemcard;
+@@ -936,7 +958,9 @@ STATIC void menu_radio_do_file_mode_helper2_8004A87C(int idx, int param_2, int p
      pElem = &stru_800ABB7C->field_0_array[idx];
  
      // Callers call this function with: idx2 = -1 ... 4
@@ -498,6 +852,181 @@ index aa57dacd84d6308415ead80cc401ce34bae05c63..4ba89825c12f857b104144f44a45eb2f
  
      pElem->field_8_pFn = menu_radio_do_file_mode_helper2_helper_8004A4C4;
      pElem->field_C_unk1 = (RadioFileModeUnk1 *)pUnk; // TODO: Fix cast
+@@ -2469,3 +2493,174 @@ void menu_radio_8004D35C(void)
+ {
+     sub_8004124C(&Work);
+ }
++
++#ifdef __vita__
++/* PS Vita: the pause menu's quick save (vita/src/vita_card.c) writes the file
++ * a Codec save writes here, for the same area: saveFile_8004983C's header,
++ * icon, title and name, then writeGameData. The Codec's save command (the
++ * memsave of RADIO.DAT) takes its area from the byte variable $b:0xAA, which
++ * each area's script sets. Codes 1 to 31 name the areas below, those of
++ * RADIO.DAT's list, whose titles hold the full-width Shift-JIS form of the
++ * same names. Code 0 is titled as the dock and named as code 1, as
++ * menu_radio_init_save_mode does; a code past the list takes its last name,
++ * as getAreaName_8004CF20 does. */
++static const char *const vita_area_names[] = {
++    "Dock",          "Heliport",      "Tank Hangar",   "Cell",          "Medi room",
++    "Armory",        "Armory Sth",    "Canyon",        "Nuke Bldg 1",   "Nuke Bldg. B1",
++    "Cmnder room",   "Nuke Bldg. B2", "Lab",           "Cave",          "U.Grnd Pssge",
++    "Comm Twr A",    "Roof/Comm Twr", "Comm Twr B",    "Twr Wall A",    "Walkway",
++    "Snowfield",     "Blast Furnace", "Cargo Elev.",   "Warehouse",     "Warehouse Nth",
++    "U.Grnd Base 1", "U.Grnd Base 2", "U.Grnd Base 3", "Cmnd room",     "Spply Rte.",
++    "Esc Route",
++};
++
++#define VITA_AREA_COUNT ((int)(sizeof(vita_area_names) / sizeof(vita_area_names[0])))
++
++int Vita_GameSaveArea(void)
++{
++    char variable[4] = {0x12, 0x00, 0x00, (char)0xaa}; /* $b:0xAA */
++    int  type, value;
++
++    GCL_GetVar(variable, &type, &value);
++    return value;
++}
++
++/* the name the load menu shows for an area code, or NULL */
++const char *Vita_GameSaveAreaName(int code)
++{
++    return code >= 1 && code <= VITA_AREA_COUNT ? vita_area_names[code - 1] : NULL;
++}
++
++/* letters, digits, '.' and '/' in full-width Shift-JIS, anything else as a
++ * full-width space */
++static void VitaFullWidth(char *out, int size, const char *ascii)
++{
++    int n = 0;
++
++    for (; *ascii && n + 3 <= size; ascii++)
++    {
++        int c = (unsigned char)*ascii, lead = 0x82, trail;
++
++        if (c >= 'A' && c <= 'Z')
++        {
++            trail = 0x60 + c - 'A';
++        }
++        else if (c >= 'a' && c <= 'z')
++        {
++            trail = 0x81 + c - 'a';
++        }
++        else if (c >= '0' && c <= '9')
++        {
++            trail = 0x4f + c - '0';
++        }
++        else
++        {
++            lead = 0x81;
++            trail = c == '.' ? 0x44 : c == '/' ? 0x5e : 0x40;
++        }
++        out[n++] = (char)lead;
++        out[n++] = (char)trail;
++    }
++    out[n] = '\0';
++}
++
++/* Builds a save's card file in buffer (MEMCARD_BLOCK_SIZE bytes) and its name
++ * in name (MEMCARD_NAME_MAX + 1 bytes), ending with the first letter from A
++ * to P that leaves it different from the count names in taken (each
++ * MEMCARD_NAME_MAX + 1 bytes). Returns 0, with the save counter put back,
++ * when the save would not resume the stage in play (a stage change). */
++int Vita_MakeGameSave(char *buffer, char *name, const char *taken, int count)
++{
++    int   area = Vita_GameSaveArea();
++    int   code = area ? area : 1;
++    int   hours, minutes, level, idx, flags1, flags2, i, file, used;
++    char  play_time[11], place[64];
++
++    GV_ZeroMemory(buffer, MEMCARD_BLOCK_SIZE);
++    buffer[0] = 'S';
++    buffer[1] = 'C';
++    buffer[2] = 0x11; // static icon
++    buffer[3] = 1;
++
++    idx = flags1 = GM_ClearFlag;
++    if (flags1 >= 4)
++    {
++        idx = flags1 == 6 ? 0 : 3;
++    }
++    flags2 = flags1 | ((GM_Disk - 1) * 8);
++    memcpy(buffer + 96, clutsAndIcons_8009E774[idx], 160);
++
++    hours = GM_PlayTimeHours;
++    minutes = GM_PlayTimeSeconds / 60;
++    if (hours > 99)
++    {
++        minutes = hours = 99;
++    }
++
++    // the title, as makeTitle_8004D008 writes it
++    play_time[0] = 0x82;
++    play_time[1] = (hours / 10) + 0x4f;
++    play_time[2] = 0x82;
++    play_time[3] = (hours % 10) + 0x4f;
++    play_time[4] = 0x81;
++    play_time[5] = 0x46;
++    play_time[6] = 0x82;
++    play_time[7] = (minutes / 10) + 0x4f;
++    play_time[8] = 0x82;
++    play_time[9] = (minutes % 10) + 0x4f;
++    play_time[10] = '\0';
++    VitaFullWidth(place, sizeof(place),
++                  vita_area_names[area < 1 ? 0 : area > VITA_AREA_COUNT ? VITA_AREA_COUNT - 1 : area - 1]);
++    snprintf(buffer + 4, 64, "%s%s%s%s%s%s", "\x82\x6C\x82\x66\x82\x72\x81\xE7",
++             diff_names_8009EC1C[GM_GameLevel + 1], "\x81\x40", play_time, "\x81\x40", place);
++
++    // the name, as saveFile_8004983C writes it for a game save ('G')
++    memset(name, 0, MEMCARD_NAME_MAX + 1);
++    snprintf(name, MEMCARD_NAME_MAX + 1, "%s", MGS_MemoryCardName);
++    name[12] = 'G';
++    name[13] = (hours / 10) + '0';
++    name[14] = (hours % 10) + '0';
++    level = GM_GameLevel;
++    if (level < 0)
++    {
++        level = 0;
++        name[13] |= 0x40;
++    }
++    name[15] = ((minutes / 10) + '0') + ((level & 2) << 5);
++    name[16] = ((minutes % 10) + '0') + ((level & 1) << 6);
++    name[17] = flags2 + '@';
++    name[18] = code + '@';
++    if (code == 1)
++    {
++        name[13] &= 0x40;
++        name[13] |= 0x3A;
++        name[14] = GM_Result + '@';
++    }
++    for (i = 0; i < 16; i++)
++    {
++        used = 0;
++        name[19] = 'A' + i;
++        for (file = 0; file < count; file++)
++        {
++            if (!strcmp(taken + file * (MEMCARD_NAME_MAX + 1), name))
++            {
++                used = 1;
++            }
++        }
++        if (!used)
++        {
++            break;
++        }
++    }
++
++    writeGameData(buffer + 256);
++    // SAVE_FILE: the size, the checksum, 24 bytes, then the stage name
++    if (strncmp(buffer + 256 + 32, GM_GetArea(0), 16) != 0)
++    {
++        GM_SaveCount--;
++        GCL_SaveLinkVar(&GM_SaveCount);
++        return 0;
++    }
++    return 1;
++}
++#endif
 diff --git a/source/menu/item.c b/source/menu/item.c
 index 933e3d014d04d9bee4000706b4f3aae7160e262f..a87dead10700b7d5f8eb0aaf848da5ffef7aa9ef 100644
 --- a/source/menu/item.c
@@ -512,7 +1041,7 @@ index 933e3d014d04d9bee4000706b4f3aae7160e262f..a87dead10700b7d5f8eb0aaf848da5ff
      return (GM_DisableItem & bit) != 0;
  }
 diff --git a/source/menu/menuman.c b/source/menu/menuman.c
-index 781ee2d0ec81b2a91add5794b3c6821398889e89..4a53b8a4a3e5ef66b6627da135d5969995eee847 100644
+index 781ee2d0ec81b2a91add5794b3c6821398889e89..f2a27b5469ee0b221926175c8f9eb45c738280a6 100644
 --- a/source/menu/menuman.c
 +++ b/source/menu/menuman.c
 @@ -12,6 +12,7 @@
@@ -523,19 +1052,35 @@ index 781ee2d0ec81b2a91add5794b3c6821398889e89..4a53b8a4a3e5ef66b6627da135d59699
  #endif
  #ifdef MGS_GODOT_SCENE
  #include "mgs_godot_bars.h"
-@@ -98,7 +99,33 @@ static void Act(MenuWork *work)
+@@ -83,6 +84,14 @@ static void Act(MenuWork *work)
+ 
+     pOtStart = (&menu_prim)->ot;
+     work->field_24_pInput = &GM_CurrentPadData[2];
++#ifdef __vita__
++    {
++        /* the Vita settings and actions under PAUSE (vita/src/vita_pause.c):
++           added before the pause screen's dimming, so drawn over it */
++        void Vita_PauseFrame(int paused);
++        Vita_PauseFrame((GV_PauseLevel & GV_PAUSE_PAUSE) != 0);
++    }
++#endif
+     menu_jimaku_act(work, pOtStart);
+ #ifdef MGS_GODOT_SCENE
+     MENU_InventoryActionsUpdate(work, 1);
+@@ -98,7 +107,34 @@ static void Act(MenuWork *work)
              {
                  if ((field_28_flags & idx_as_flag) != 0)
                  {
 +#ifdef MGS_NATIVE
-+                    /* on a 16:9 screen the item box keeps to the left edge
-+                       and the weapon box to the right one, scaled like the
-+                       rest of the HUD (the radar does the same, radar.c):
-+                       their transform added after them is drawn before them,
-+                       the HUD's own added before them is drawn after them */
-+                    int       anchor = i == MENU_ITEM     ? MGS_VIDEO_HUD_LEFT
-+                                     : i == MENU_WEAPON   ? MGS_VIDEO_HUD_RIGHT
-+                                                          : -1;
++                    /* on a 16:9 screen Snake's life bars and the item box
++                       keep to the left edge and the weapon box to the right
++                       one, scaled like the rest of the HUD (the radar does
++                       the same, radar.c): their transform added after them
++                       is drawn before them, the HUD's own added before them
++                       is drawn after them */
++                    int       anchor = i == MENU_ITEM || i == MENU_LIFE ? MGS_VIDEO_HUD_LEFT
++                                     : i == MENU_WEAPON               ? MGS_VIDEO_HUD_RIGHT
++                                                                      : -1;
 +                    DR_TPAGE *mode;
 +
 +                    if (anchor >= 0)

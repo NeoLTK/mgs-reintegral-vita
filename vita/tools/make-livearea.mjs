@@ -1,6 +1,7 @@
 // Generates the LiveArea of the Vita port: original images (nothing taken
 // from the game) as the 8-bit indexed PNGs the LiveArea expects, and its
-// template.xml with the Options item (psla:-options, see vita_menu.c).
+// template.xml with the Continue item (psla:-continue) beside the gate and the
+// Options item (psla:-options) at the bottom left, see vita_menu.c.
 //   node vita/tools/make-livearea.mjs [out-dir] [preview.png]
 // out-dir defaults to vita/sce_sys; the preview shows the images where
 // the LiveArea's "a1" style puts them (geometry from Vita3K's renderer).
@@ -403,7 +404,7 @@ function truecolourPng(cv) {
 
 const TEMPLATE = `<?xml version="1.0" encoding="utf-8"?>
 
-<livearea style="a1" format-ver="01.00" content-rev="1">
+<livearea style="a1" format-ver="01.00" content-rev="2">
 	<livearea-background>
 		<image>bg.png</image>
 	</livearea-background>
@@ -412,11 +413,20 @@ const TEMPLATE = `<?xml version="1.0" encoding="utf-8"?>
 		<startup-image>startup.png</startup-image>
 	</gate>
 
+	<frame id="frame2">
+		<liveitem>
+			<target>psla:-continue</target>
+			<text valign="middle" align="left" text-align="left" word-wrap="off" ellipsis="on">
+				<str size="26" color="#ffffff" bold="on" shadow="on">Continue</str>
+			</text>
+		</liveitem>
+	</frame>
+
 	<frame id="frame3">
 		<liveitem>
 			<target>psla:-options</target>
 			<text valign="bottom" align="left" text-align="left" word-wrap="off" ellipsis="on">
-				<str size="20" color="#ffffff" shadow="on">  Options: display, sound, performance</str>
+				<str size="20" color="#ffffff" shadow="on">  Options</str>
 			</text>
 		</liveitem>
 	</frame>

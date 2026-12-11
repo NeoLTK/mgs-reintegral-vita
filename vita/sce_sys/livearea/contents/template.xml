@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 
-<livearea style="a1" format-ver="01.00" content-rev="1">
+<livearea style="a1" format-ver="01.00" content-rev="2">
 	<livearea-background>
 		<image>bg.png</image>
 	</livearea-background>
@@ -9,11 +9,20 @@
 		<startup-image>startup.png</startup-image>
 	</gate>
 
+	<frame id="frame2">
+		<liveitem>
+			<target>psla:-continue</target>
+			<text valign="middle" align="left" text-align="left" word-wrap="off" ellipsis="on">
+				<str size="26" color="#ffffff" bold="on" shadow="on">Continue</str>
+			</text>
+		</liveitem>
+	</frame>
+
 	<frame id="frame3">
 		<liveitem>
 			<target>psla:-options</target>
 			<text valign="bottom" align="left" text-align="left" word-wrap="off" ellipsis="on">
-				<str size="20" color="#ffffff" shadow="on">  Options: display, sound, performance</str>
+				<str size="20" color="#ffffff" shadow="on">  Options</str>
 			</text>
 		</liveitem>
 	</frame>

@@ -56,6 +56,12 @@ mixing and latency, L2/R2 placement and the camera. The choices are saved to
 `ux0:data/mgs/args.txt`, which also accepts RE:INTEGRAL's command-line options;
 [vita/args.example.txt](vita/args.example.txt) lists them all.
 
+The **Continue** item, beside the LiveArea's gate, starts the game at the last
+save used, loaded or written (before any, the newest save on the card),
+without the title screen. It shows only when there is a save to continue: the
+game updates its LiveArea when it starts and after each save. The options
+menu has it too (Square).
+
 ## Controls
 
 The PlayStation layout on the Vita's buttons, L1/R1 on the shoulder buttons.
@@ -67,10 +73,24 @@ The PlayStation layout on the Vita's buttons, L1/R1 on the shoulder buttons.
   are ignored (Options → Touch dead zone), so a thumb on a stick does not
   press them. The Options menu can also move them to the rear touchpad (left
   half L2, right half R2).
-- **Third-person camera** (experimental, Options → Camera): the right stick
-  turns and tilts it. A double tap in the middle of the front screen cycles its
-  follow modes: v1 classic, v2 no limit, v3 recentre, v4 smooth. The scenery was
-  built for the original cameras: expect holes and missing walls.
+- **Views:** the original cameras, or an experimental third-person camera
+  behind Snake, near or a third farther (Options → Camera for the one at
+  start). The right stick turns and tilts the third-person camera. In game, a
+  double tap on the left of the front screen's centre cycles the views, on its
+  right the third-person follow modes (v1 classic, v2 no limit, v3 recentre,
+  v4 smooth, v5 fluid: it follows Snake's path and eases its turns); with the
+  original cameras both change the view. The scenery was built for the
+  original cameras: expect holes and missing walls.
+- **Pause menu:** under PAUSE (Start), the D-pad or the left stick and Cross or
+  Circle change the view, the follow, the camera speed, the double taps, the
+  touch dead zone and L2/R2, which are kept in `args.txt`. It also has a quick
+  save, a quick load and a way back to the title screen (the last two ask for
+  a second press). The quick save is a memory card save, the same as a Codec
+  save, listed by the game's load menu: it replaces the save in use (the last
+  one loaded or written, from the game's menus or the pause menu), or adds an
+  entry in a new game. The quick load loads the save in use. Like a Codec
+  save, a load resumes at the entry of the area. A full card with no save in
+  use shows CARD FULL.
 
 ## Known issues
 
@@ -102,6 +122,11 @@ The output is `vita/build/mgs_vita.vpk`. The build first runs
 
 Options: `--clean` for an empty build directory, `-DVITA_RENDERER=sw` for
 PsyZ's software renderer (a reference for graphics issues).
+
+The LiveArea comes from `vita/sce_sys`. To use pictures of your own instead,
+put `icon0.png` (128×128) and `livearea/contents/` (`bg.png` 840×500,
+`startup.png` 280×158, `template.xml`) in `vita/.local/sce_sys`, which git
+ignores, then build with `--clean` (the choice is made when CMake configures).
 
 ### Changing the game or PsyZ
 
