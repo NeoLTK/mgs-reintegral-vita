@@ -35,6 +35,7 @@
 #include <string.h>
 #include <psyz/audio.h>
 #include "vita_gpu_thread.h"
+#include "vita_profile.h"
 
 typedef unsigned long u_long;
 typedef unsigned int u32;
@@ -168,12 +169,25 @@ static void Execute(Header* h) {
     }
 }
 
+/* the thread's time, in microseconds: waiting for records, running
+ * presentations, running everything else (read by the stats report, which
+ * runs on this thread) */
+static uint64_t time_idle, time_present, time_other;
+
+void Vita_GpuThreadTakeTimes(uint64_t out[3]) {
+    out[0] = time_idle;
+    out[1] = time_present;
+    out[2] = time_other;
+    time_idle = time_present = time_other = 0;
+}
+
 static int GpuThreadMain(SceSize args, void* argp) {
     (void)args;
     (void)argp;
     for (;;) {
         Header* h;
         uint32_t size, type;
+        uint64_t t0 = Vita_ProfileNow(), t1;
         sceKernelLockLwMutex(&mutex, 1, NULL);
         while (tail == head) {
             sceKernelWaitLwCond(&cond_work, NULL);
@@ -183,8 +197,15 @@ static int GpuThreadMain(SceSize args, void* argp) {
         h = (Header*)(ring + tail % RING_SIZE);
         size = h->size;
         type = h->type;
+        t1 = Vita_ProfileNow();
+        time_idle += t1 - t0;
         if (type != R_WRAP) {
             Execute(h);
+        }
+        if (type == R_PRESENT) {
+            time_present += Vita_ProfileNow() - t1;
+        } else {
+            time_other += Vita_ProfileNow() - t1;
         }
         sceKernelLockLwMutex(&mutex, 1, NULL);
         tail += size;

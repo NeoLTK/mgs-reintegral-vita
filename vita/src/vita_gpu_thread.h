@@ -25,4 +25,8 @@ bool Vita_GpuThreadPresent(void (*fn)(void* arg));
 /* waits until everything queued has run (no-op without the thread) */
 void Vita_GpuThreadDrain(void);
 
+/* on the GPU thread: its time since the last call, in microseconds: waiting
+ * for records, presenting, the rest */
+void Vita_GpuThreadTakeTimes(uint64_t out[3]);
+
 #endif

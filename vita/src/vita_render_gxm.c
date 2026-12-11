@@ -14,15 +14,24 @@
  * the PS1's per-pixel rules exactly; see vita_gxm_shaders.h.
  *
  * Textures are read from "vram16", a native 1024x512 copy of the VRAM in the
- * PS1's own 16-bit format: CPU transfers land there directly. fb is the
- * master copy: every CPU write to vram16 is mirrored into fb by a copy draw,
- * and regions the GPU draws into are copied back into vram16 ("resolved")
- * only when something reads them as a texture or from the CPU.
+ * PS1's own 16-bit format. fb is the master copy: every CPU write to the VRAM
+ * is mirrored into fb by a copy draw, and regions the GPU draws into are
+ * copied back into vram16 ("resolved") only when something reads them as a
+ * texture or from the CPU.
  *
  * The SGX is a tile-based renderer: a scene is only executed when it ends.
- * So the CPU may not rewrite vram16 while queued draws still read it, and a
- * draw may not read pixels drawn in the same scene. Both cases are tracked
- * (32x32-pixel tiles) and end the scene only when they really occur.
+ * So a draw may not read pixels drawn in the same scene, and the CPU may not
+ * rewrite vram16 while queued draws still read it. The CPU therefore has its
+ * own copy, "vram_cpu", always current in command order (palettes, texel
+ * footprints and StoreImage read it). A CPU write lands in both copies when
+ * no queued GPU work reads or writes the region; otherwise it is "staged":
+ * the new words wait in a per-frame staging region, fb gets them from there
+ * by a copy draw in the current scene, and the GPU's transfer engine copies
+ * them into vram16 when the scene ends, ordered after the draws that read
+ * the old ones (the item window and the thermal goggles rewrite texels the
+ * frame already drew with; waiting for the GPU there cost a frame). A draw
+ * that samples staged texels ends the scene first. These cases are tracked
+ * per 8x8-pixel tile and end the scene only when they really occur.
  *
  * Built like PSY-Z's SDL3 backends: sdl3_common.h still owns the window, the
  * pads and the frame pacing; this file implements the hooks it expects. */
@@ -59,8 +68,9 @@
 #define MAX_BATCH 65535u /* sequential u16 indices */
 #define FB_SCENES_PER_FRAME 8 /* the most GXM accepts (16: 0x805B0003) */
 
-/* texture views: of vram16, and of fb itself (15-bit pages the GPU drew) */
-enum { VIEW_NONE, VIEW_1555, VIEW_P4, VIEW_P8, VIEW_FB };
+/* texture views: of vram16, of fb itself (15-bit pages the GPU drew), and of
+ * a staged rectangle (DrawState.palette points to its SceGxmTexture) */
+enum { VIEW_NONE, VIEW_1555, VIEW_P4, VIEW_P8, VIEW_FB, VIEW_STAGE };
 
 /* fragment programs; PROG_SLOW is linked with psx_v, the others with fast_v */
 enum {
@@ -109,9 +119,12 @@ static uint16_t last_palette_transp4;
 static uint64_t last_palette_transp8;
 /* "footprint 0|1": the opaque program for textured primitives whose texels
  * include no transparent one (see FootprintOpaque) */
-static int footprint_opaque = 0; /* off: its CPU cost on the render thread
-                                     outweighed its GPU gain in normal play
-                                     (2026-12-10, runs v2 and v3 against a1) */
+/* on: in play the GPU is the limit at 3x. On the dock seen from the water
+ * (650 primitives, 2026-12-11) the discards cost 7.8 of the scene's 16 ms;
+ * the footprints save 3.1 ms of them for 0.4 ms more on the render thread,
+ * which waits for the GPU anyway: 52 -> 56 fps. In the demo of 2026-12-10,
+ * limited by its screen effects, they changed nothing. */
+static int footprint_opaque = 1;
 static bool fp_pending; /* the last textured primitive's texel rectangle: */
 static uint16_t fp_tpage;
 static int fp_umin, fp_umax, fp_vmin, fp_vmax;
@@ -120,6 +133,11 @@ static int fp_umin, fp_umax, fp_vmin, fp_vmax;
 int vita_gxm_fb_tight = 1;
 int vita_gxm_scale_override; /* --vita-scale2|3: internal scale (0: from the output size) */
 static uint64_t gpu_fb_us, gpu_display_us;
+/* where the present's time goes on the thread that renders (microseconds,
+ * per stats window): the fb scenes' end, the display scene's begin and end,
+ * the display queue and the next frame's start (its notification wait) */
+static uint64_t present_end_us, present_begin_us, present_display_us, present_queue_us,
+    present_next_us;
 /* gputiming 2: GPU time of each fb scene by its rank in the frame */
 static uint64_t gpu_scene_us[2][3];
 static unsigned gpu_scene_n[2][3];
@@ -160,10 +178,11 @@ typedef struct {
 } ClipVertex;
 
 /* where a fast-path primitive's texels are: texel (u,v) of the page is
- * ((u + base_u) * scale_u, (v + base_v) / 512) in the view */
+ * ((u + base_u) * scale_u, (v + base_v) * scale_v) in the view, scale_v
+ * being 1/512 (the VRAM's height) when left 0 */
 typedef struct {
     bool textured;
-    float base_u, base_v, scale_u;
+    float base_u, base_v, scale_u, scale_v;
 } TexMap;
 
 /* everything a batch of vertices is drawn with */
@@ -212,6 +231,26 @@ static GpuBlock vram_block;
 static uint16_t* vram16;
 static SceGxmTexture vram_texture;        /* ABGR1555, 1024x512 */
 static SceGxmTexture vram_p4, vram_p8;    /* paletted, 4096x512 and 2048x512 */
+/* the CPU's copy of the VRAM, in cached memory (see the comment at the top) */
+static uint16_t* vram_cpu;
+
+/* staged writes (see the comment at the top): their words, per frame (the
+ * GPU reads them later), the texture each copy draw samples, and the
+ * transfers into vram16 waiting for the current scene to end */
+#define STAGE_REGION_BYTES (512u * 1024u)
+#define STAGE_TEXTURES 256u
+#define MAX_UPLOADS 64
+static GpuBlock stage_block[2];
+static uint8_t *stage_cursor, *stage_end;
+static SceGxmTexture stage_textures[2][STAGE_TEXTURES];
+static unsigned stage_texture_count;
+typedef struct {
+    int x, y, w, h;
+    void* data;
+    unsigned stride; /* bytes */
+} Upload;
+static Upload uploads[MAX_UPLOADS];
+static int upload_count;
 
 /* GXM palettes converted from CLUTs, per frame (the GPU reads them later) */
 static GpuBlock palette_block[2];
@@ -352,7 +391,10 @@ typedef uint32_t TileSet[TILES_Y][TILE_WORDS];
 static TileSet gpu_dirty;  /* fb newer than vram16 */
 static TileSet reads_now;  /* vram16 read by work of this frame */
 static TileSet reads_prev; /* ... and by the previous frame */
-static TileSet vram_pending; /* vram16 a queued GPU transfer will write */
+/* vram16 that queued GPU transfers (moves, staged writes) will write, per
+ * frame parity: cleared once that frame is known done (BeginNextFrame) */
+static TileSet vram_pending[2];
+static TileSet vram_staged; /* vram_cpu newer than vram16: uploads not issued yet */
 /* GPU moves not issued yet (see GpuMove), and the tiles they read and write */
 #define MAX_PENDING_MOVES 32
 typedef struct {
@@ -362,6 +404,9 @@ static PendingMove pending_moves[MAX_PENDING_MOVES];
 static int pending_move_count;
 static TileSet move_src, move_dst;
 static int defer_moves = 1; /* "defermove 0|1" */
+static void IssueUploads(void);
+static void FlushUploads(void);
+static void SyncWrite(int x, int y, int w, int h, bool mirror);
 static void FlushMoves(void);
 static bool MovesTouch(int x0, int y0, int x1, int y1);
 static bool MovesWrite(int x0, int y0, int x1, int y1);
@@ -410,6 +455,9 @@ static struct {
     unsigned load, load_px, store, store_px, move, move_px, clear, clear_px;
     unsigned finishes, resolves, resolved_tiles, draws, window_breaks, footprint_opaque;
     unsigned war_breaks; /* scenes ended by a draw over texels sampled from fb */
+    /* CPU writes staged (and their pixels), transfers into vram16 issued for
+     * them, scenes ended for a draw sampling staged words */
+    unsigned staged, staged_px, uploads, upload_breaks;
 } stats;
 
 /* "trace N" debug command: logs the GPU commands of the next N frames */
@@ -836,6 +884,21 @@ static bool InitGxm(void) {
         return false;
     }
     memset(vram16, 0, VRAM_W * VRAM_H * 2);
+    vram_cpu = calloc(VRAM_W * VRAM_H, 2);
+    if (!vram_cpu) {
+        ERRORF("vram_cpu: out of memory");
+        return false;
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (!GpuAlloc(&stage_block[i],
+                      vita_gxm_vram_cdram ? SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW
+                                          : SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                      STAGE_REGION_BYTES, SCE_GXM_MEMORY_ATTRIB_READ)) {
+            return false;
+        }
+    }
+    stage_cursor = stage_block[0].base;
+    stage_end = stage_cursor + STAGE_REGION_BYTES;
     /* three views of the same memory: ABGR1555 (15-bit pages, copies, and
      * the slow path's raw words: see VramWord in vita_gxm_shaders.h), and
      * the 4- and 8-bit pages as paletted textures, one VRAM row (2048 bytes)
@@ -1000,6 +1063,11 @@ static void TilesClearCovered(TileSet set, int x, int y, int w, int h) {
             set[ty][word] &= ~mask;
         }
     }
+}
+
+/* queued GPU transfers into vram16, whichever frame queued them */
+static bool PendingHit(int x0, int y0, int x1, int y1) {
+    return TilesHit(vram_pending[0], x0, y0, x1, y1) || TilesHit(vram_pending[1], x0, y0, x1, y1);
 }
 
 /* ----- what the current scene writes ----- */
@@ -1168,6 +1236,9 @@ static void FlushBatch(void) {
             sceGxmSetFragmentTexture(context, (unsigned)p->tex_unit, &texture);
         } else if (s->view == VIEW_FB) {
             sceGxmSetFragmentTexture(context, (unsigned)p->tex_unit, &fb_point_texture);
+        } else if (s->view == VIEW_STAGE) {
+            sceGxmSetFragmentTexture(context, (unsigned)p->tex_unit,
+                                     (const SceGxmTexture*)s->palette);
         } else {
             sceGxmSetFragmentTexture(context, (unsigned)p->tex_unit, &vram_texture);
         }
@@ -1425,24 +1496,55 @@ static void EndScene(void) {
     if (Tracing()) {
         TraceLine("[trace] scene end\n");
     }
+    if (upload_count) {
+        IssueUploads(); /* after the draws that read the words they replace */
+    }
 }
 
-/* everything queued has run: vram16 may be rewritten anywhere */
+/* full GPU waits by cause, for the stats report: who, count, microseconds */
+static struct {
+    const char* who;
+    unsigned n;
+    uint64_t us;
+} finish_causes[12];
+
+static void CountFinish(const char* who, uint64_t us) {
+    for (unsigned i = 0; i < sizeof(finish_causes) / sizeof(finish_causes[0]); ++i) {
+        if (!finish_causes[i].who || strcmp(finish_causes[i].who, who) == 0) {
+            finish_causes[i].who = who;
+            finish_causes[i].n++;
+            finish_causes[i].us += us;
+            return;
+        }
+    }
+}
+
+/* everything queued has run (staged writes included): vram16 may be
+ * rewritten anywhere */
 static void FinishGpuAt(const char* who) {
     uint64_t t0;
     FlushMoves();
     if (Tracing()) {
         TraceLine("[trace] finish (%s)\n", who);
     }
-    EndScene();
     t0 = Vita_ProfileNow();
+    EndScene();
+    if (upload_count) {
+        IssueUploads(); /* none should be left without a scene: safety */
+    }
     sceGxmFinish(context);
     sceGxmTransferFinish();
     Vita_ProfileAdd(VPROF_GPUWAIT, Vita_ProfileNow() - t0);
+    CountFinish(who, Vita_ProfileNow() - t0);
     memset(reads_now, 0, sizeof(reads_now));
     memset(reads_prev, 0, sizeof(reads_prev));
-    memset(vram_pending, 0, sizeof(vram_pending));
+    memset(vram_pending, 0, sizeof(vram_pending)); /* both frames' */
+    memset(vram_staged, 0, sizeof(vram_staged));   /* issued by EndScene */
     transfer_pending = false;
+    /* nothing reads the staged words any more */
+    stage_cursor = stage_block[frame_parity].base;
+    stage_end = stage_cursor + STAGE_REGION_BYTES;
+    stage_texture_count = 0;
     stats.finishes++;
 }
 #define FinishGpu() FinishGpuAt(__func__)
@@ -1480,10 +1582,11 @@ static void ResolveTile(int tx, int ty) {
     for (int y = ty * TILE_SIZE; y < (ty + 1) * TILE_SIZE; ++y) {
         const uint32_t* row = fb + (size_t)y * scale * fb_stride;
         uint16_t* out = vram16 + (size_t)y * VRAM_W;
+        uint16_t* cpu = vram_cpu + (size_t)y * VRAM_W;
         for (int x = tx * TILE_SIZE; x < (tx + 1) * TILE_SIZE; ++x) {
             uint32_t c = row[(size_t)x * scale]; /* ABGR: R in the low byte */
-            out[x] = (uint16_t)(((c >> 3) & 31) | (((c >> 11) & 31) << 5) |
-                                (((c >> 19) & 31) << 10) | ((c >> 31) << 15));
+            out[x] = cpu[x] = (uint16_t)(((c >> 3) & 31) | (((c >> 11) & 31) << 5) |
+                                         (((c >> 19) & 31) << 10) | ((c >> 31) << 15));
         }
         row_gen[y]++;
         band_gen[y >> 3]++;
@@ -1518,25 +1621,29 @@ static void Resolve(int x0, int y0, int x1, int y1) {
     }
 }
 
-/* before the CPU rewrites vram16: no queued work may still read it, and no
- * queued transfer may still write it */
+/* before the CPU writes the VRAM (vram_cpu, then vram16 through SyncWrite):
+ * the queued moves into or out of the region go first */
 static void PrepareCpuWrite(int x0, int y0, int x1, int y1) {
     if (MovesTouch(x0, y0, x1, y1)) {
         FlushMoves();
     }
-    if (TilesHit(reads_now, x0, y0, x1, y1) || TilesHit(reads_prev, x0, y0, x1, y1) ||
-        TilesHit(vram_pending, x0, y0, x1, y1)) {
-        FinishGpu();
-    }
 }
 
-/* before the CPU reads vram16: queued transfers that write it must be done */
+/* whether a CPU write to the region must be staged: queued work still reads
+ * its vram16 words, a queued transfer still writes them, or a staged write
+ * still waits for them. Writing over them made the item window and the
+ * thermal goggles wait for the GPU five or six times each, a frame of about
+ * 30 ms (2026-12-11). */
+static bool CpuWriteStaged(int x0, int y0, int x1, int y1) {
+    return TilesHit(reads_now, x0, y0, x1, y1) || TilesHit(reads_prev, x0, y0, x1, y1) ||
+           PendingHit(x0, y0, x1, y1) || TilesHit(vram_staged, x0, y0, x1, y1);
+}
+
+/* before the CPU reads vram_cpu: the queued moves into the region go first
+ * (it has every other write already) */
 static void PrepareCpuRead(int x0, int y0, int x1, int y1) {
     if (MovesWrite(x0, y0, x1, y1)) {
         FlushMoves();
-    }
-    if (TilesHit(vram_pending, x0, y0, x1, y1)) {
-        FinishGpu();
     }
 }
 
@@ -1573,7 +1680,7 @@ static const void* GetPalette(uint16_t clut, int depth) {
     out = (uint32_t*)palette_cursor;
     palette_cursor += entries * 4 < 64 ? 64 : entries * 4; /* 64-byte aligned */
     {
-        const uint16_t* row = vram16 + (size_t)cy * VRAM_W;
+        const uint16_t* row = vram_cpu + (size_t)cy * VRAM_W;
         for (unsigned i = 0; i < entries; ++i) {
             uint16_t w = row[(cx + i) & (VRAM_W - 1)];
             uint32_t r = w & 31, g = (w >> 5) & 31, b = (w >> 10) & 31;
@@ -1588,7 +1695,7 @@ static const void* GetPalette(uint16_t clut, int depth) {
     e->gen = row_gen[cy];
     e->data = out;
     {
-        const uint16_t* row = vram16 + (size_t)cy * VRAM_W;
+        const uint16_t* row = vram_cpu + (size_t)cy * VRAM_W;
         bool opaque = true;
         for (unsigned i = 0; i < entries; ++i) {
             opaque &= row[(cx + i) & (VRAM_W - 1)] != 0;
@@ -1638,7 +1745,7 @@ static void FootCompute(FootBlock* b, int bx, int by, uint32_t gen) {
     uint64_t m8 = 0;
     uint8_t zero = 0;
     for (int r = 0; r < FP_BH; ++r) {
-        const uint16_t* row = vram16 + (size_t)(by * FP_BH + r) * VRAM_W + bx * FP_BW;
+        const uint16_t* row = vram_cpu + (size_t)(by * FP_BH + r) * VRAM_W + bx * FP_BW;
         for (int i = 0; i < FP_BW; ++i) {
             unsigned w = row[i];
             m4 |= (uint16_t)((1u << (w & 15)) | (1u << ((w >> 4) & 15)) |
@@ -1679,8 +1786,8 @@ static bool FootprintOpaque(uint16_t tpage, int umin, int umax, int vmin, int vm
     if (umin < 0 || vmin < 0 || x1 >= VRAM_W || y1 >= VRAM_H || x1 < x0 || y1 < y0) {
         return false;
     }
-    if (TilesHit(vram_pending, x0, y0, x1, y1) || MovesWrite(x0, y0, x1, y1)) {
-        return false; /* a queued GPU copy still writes vram16 there */
+    if (MovesWrite(x0, y0, x1, y1)) {
+        return false; /* a queued move, not in vram_cpu yet, writes there */
     }
     bx0 = x0 / FP_BW;
     bx1 = x1 / FP_BW;
@@ -1766,9 +1873,14 @@ static void PrepareTextureRead(uint16_t tpage, uint16_t clut, int umin, int umax
             FlushMoves();
         }
     }
+    int cx = (clut & 63) * 16, cy = (clut >> 6) & 511;
+    if (TilesHit(vram_staged, x0, pagey + vmin, SDL_min(x1, VRAM_W - 1), pagey + vmax) ||
+        (cw && gpu_reads_clut &&
+         TilesHit(vram_staged, cx, cy, SDL_min(cx + cw - 1, VRAM_W - 1), cy))) {
+        FlushUploads(); /* the GPU samples staged words: vram16 must have them first */
+    }
     bool feedback = TilesHit(gpu_dirty, x0, pagey + vmin, SDL_min(x1, VRAM_W - 1),
                              pagey + vmax);
-    int cx = (clut & 63) * 16, cy = (clut >> 6) & 511;
     if (cw) {
         feedback |= TilesHit(gpu_dirty, cx, cy, SDL_min(cx + cw - 1, VRAM_W - 1), cy);
     }
@@ -1961,7 +2073,7 @@ static void PutFastVertex(GxmVertex* out, const ClipVertex* p, const TexMap* m) 
     out->y = p->y;
     if (m->textured) {
         out->u = (p->u + m->base_u + TEXEL_BIAS) * m->scale_u;
-        out->v = (p->v + m->base_v + TEXEL_BIAS) * (1.0f / VRAM_H);
+        out->v = (p->v + m->base_v + TEXEL_BIAS) * (m->scale_v ? m->scale_v : 1.0f / VRAM_H);
     } else {
         out->u = 0.0f;
         out->v = 0.0f;
@@ -2634,6 +2746,102 @@ static void CopyToFb(int x, int y, int w, int h) {
     SceneMark(x, y, x + w - 1, y + h - 1);
 }
 
+/* the same from a staged rectangle (see StageRect): its own texture, so the
+ * copy goes in the current scene without waiting for vram16 to get it */
+static void CopyToFbStaged(int x, int y, int w, int h, const SceGxmTexture* tex,
+                           const TexMap* map) {
+    DrawState s = {PROG_COPY, VIEW_STAGE, BLEND_NONE, 0, 0, tex};
+    int cut = SplitColumn(x, w);
+    if (cut) {
+        CopyToFbStaged(x, y, cut - x, h, tex, map);
+        CopyToFbStaged(cut, y, x + w - cut, h, tex, map);
+        return;
+    }
+    BeforeFbWrite(x, y, x + w - 1, y + h - 1, false);
+    UseState(&s);
+    NeedRect((float)x, (float)y, (float)(x + w), (float)(y + h));
+    EmitFastRect((float)x, (float)y, (float)(x + w), (float)(y + h), (float)x, (float)y,
+                 (float)(x + w), (float)(y + h), 0, 0, 0, map, false);
+    SceneMark(x, y, x + w - 1, y + h - 1);
+}
+
+/* the words of a vram_cpu rectangle copied into this frame's staging region,
+ * and a texture over them for the copy draw; false when there is no room */
+static bool StageRect(int x, int y, int w, int h, void** data, unsigned* stride,
+                      SceGxmTexture** tex) {
+    unsigned pitch = ((unsigned)w * 2u + 31u) & ~31u;
+    uint8_t* at = (uint8_t*)(((uintptr_t)stage_cursor + 63u) & ~(uintptr_t)63u);
+    SceGxmTexture* t;
+    if (stage_texture_count == STAGE_TEXTURES || at + (size_t)pitch * (unsigned)h > stage_end) {
+        return false;
+    }
+    for (int row = 0; row < h; ++row) {
+        memcpy(at + (size_t)row * pitch, vram_cpu + (size_t)(y + row) * VRAM_W + x, (size_t)w * 2);
+    }
+    t = &stage_textures[frame_parity][stage_texture_count];
+    if (sceGxmTextureInitLinearStrided(t, at, SCE_GXM_TEXTURE_FORMAT_U1U5U5U5_ABGR, pitch / 2u,
+                                       (unsigned)h, pitch) < 0) {
+        return false;
+    }
+    sceGxmTextureSetMinFilter(t, SCE_GXM_TEXTURE_FILTER_POINT);
+    sceGxmTextureSetMagFilter(t, SCE_GXM_TEXTURE_FILTER_POINT);
+    sceGxmTextureSetUAddrMode(t, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(t, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    stage_texture_count++;
+    stage_cursor = at + (size_t)pitch * (unsigned)h;
+    *data = at;
+    *stride = pitch;
+    *tex = t;
+    return true;
+}
+
+/* the staged writes into vram16 now: the current scene ends first when one
+ * is open (a draw is about to sample them) */
+static void FlushUploads(void) {
+    if (in_scene) {
+        stats.upload_breaks++;
+        EndScene(); /* which issues them */
+    } else if (upload_count) {
+        IssueUploads();
+    }
+}
+
+/* after the CPU wrote a rectangle of vram_cpu: vram16 and fb get it, in order
+ * with the GPU's work (see the comment at the top). mirror: fb gets it by a
+ * copy draw (a fill draws its colour itself) */
+static void SyncWrite(int x, int y, int w, int h, bool mirror) {
+    if (CpuWriteStaged(x, y, x + w - 1, y + h - 1)) {
+        void* data;
+        unsigned stride;
+        SceGxmTexture* tex;
+        if (upload_count == MAX_UPLOADS) {
+            FlushUploads();
+        }
+        if (StageRect(x, y, w, h, &data, &stride, &tex)) {
+            TexMap map = {true, (float)-x, (float)-y, 2.0f / (float)stride, 1.0f / (float)h};
+            uploads[upload_count++] = (Upload){x, y, w, h, data, stride};
+            TilesMark(vram_staged, x, y, x + w - 1, y + h - 1);
+            stats.staged++;
+            stats.staged_px += (unsigned)(w * h);
+            if (!in_scene) {
+                IssueUploads(); /* no open scene of reads to wait for */
+            }
+            if (mirror) {
+                CopyToFbStaged(x, y, w, h, tex, &map);
+            }
+            return;
+        }
+        FinishGpuAt("staging region full"); /* nothing reads or writes vram16 then */
+    }
+    for (int row = 0; row < h; ++row) {
+        memcpy(vram16 + (size_t)(y + row) * VRAM_W + x, vram_cpu + (size_t)(y + row) * VRAM_W + x,
+               (size_t)w * 2);
+    }
+    if (mirror) {
+        CopyToFb(x, y, w, h);
+    }
+}
+
 static void TraceTransfer(const char* what, int x, int y, int w, int h) {
     if (Tracing()) {
         TraceLine("[trace] %s %d,%d %dx%d mask %d%d\n", what, x, y, w, h, set_mask, check_mask);
@@ -2672,7 +2880,7 @@ static void XferLoadImage(PS1_RECT* rect, u_long* p) {
     PrepareCpuWrite(x, y, x + w - 1, y + h - 1);
     for (int row = 0; row < h; ++row) {
         const uint16_t* in = src + (size_t)(row + y - rect->y) * rect->w + (x - rect->x);
-        uint16_t* out = vram16 + (size_t)(y + row) * VRAM_W + x;
+        uint16_t* out = vram_cpu + (size_t)(y + row) * VRAM_W + x;
         if (!set_mask && !check_mask) {
             memcpy(out, in, (size_t)w * 2);
         } else {
@@ -2682,7 +2890,7 @@ static void XferLoadImage(PS1_RECT* rect, u_long* p) {
         }
     }
     RowsChanged(y, h);
-    CopyToFb(x, y, w, h);
+    SyncWrite(x, y, w, h, true);
     TilesClearCovered(gpu_dirty, x, y, w, h);
 }
 
@@ -2712,8 +2920,8 @@ static void XferStoreImage(PS1_RECT* rect, u_long* p) {
         for (int col = 0; col < rect->w; ++col) {
             int vx = rect->x + col, vy = rect->y + row;
             dst[row * rect->w + col] =
-                ((unsigned)vx < VRAM_W && (unsigned)vy < VRAM_H && vram16)
-                    ? vram16[vy * VRAM_W + vx]
+                ((unsigned)vx < VRAM_W && (unsigned)vy < VRAM_H && vram_cpu)
+                    ? vram_cpu[vy * VRAM_W + vx]
                     : 0;
         }
     }
@@ -2730,16 +2938,16 @@ static void XferMoveImage(PS1_RECT* rect, unsigned int x, unsigned int y);
  * rectangle: up to 19 ms per frame in the opening demo.) */
 /* one rectangle within a surface; sceGxmTransferCopy takes at most 1024x1024
  * pixels per call (0x805B0003 beyond), so larger ones go in blocks */
-static bool TransferRect(SceGxmTransferFormat format, void* base, int stride, int sx, int sy,
-                         int dx, int dy, int w, int h) {
+static bool TransferCopy(SceGxmTransferFormat format, void* src, int src_stride, int sx, int sy,
+                         void* dst, int dst_stride, int dx, int dy, int w, int h) {
     for (int y = 0; y < h; y += 1024) {
         for (int x = 0; x < w; x += 1024) {
             int bw = SDL_min(1024, w - x), bh = SDL_min(1024, h - y);
             int err = sceGxmTransferCopy(
                 (uint32_t)bw, (uint32_t)bh, 0, 0, SCE_GXM_TRANSFER_COLORKEY_NONE, format,
-                SCE_GXM_TRANSFER_LINEAR, base, (uint32_t)(sx + x), (uint32_t)(sy + y), stride,
-                format, SCE_GXM_TRANSFER_LINEAR, base, (uint32_t)(dx + x), (uint32_t)(dy + y),
-                stride, NULL, SCE_GXM_TRANSFER_FRAGMENT_SYNC, NULL);
+                SCE_GXM_TRANSFER_LINEAR, src, (uint32_t)(sx + x), (uint32_t)(sy + y), src_stride,
+                format, SCE_GXM_TRANSFER_LINEAR, dst, (uint32_t)(dx + x), (uint32_t)(dy + y),
+                dst_stride, NULL, SCE_GXM_TRANSFER_FRAGMENT_SYNC, NULL);
             if (err < 0) {
                 static bool reported;
                 if (!reported) {
@@ -2751,6 +2959,42 @@ static bool TransferRect(SceGxmTransferFormat format, void* base, int stride, in
         }
     }
     return true;
+}
+
+static bool TransferRect(SceGxmTransferFormat format, void* base, int stride, int sx, int sy,
+                         int dx, int dy, int w, int h) {
+    return TransferCopy(format, base, stride, sx, sy, base, stride, dx, dy, w, h);
+}
+
+/* the staged writes into vram16 by the transfer engine: after the scenes
+ * already submitted (FRAGMENT_SYNC: their draws read the old words), before
+ * the next one (transfer_pending makes it wait) */
+static void IssueUploads(void) {
+    int n = upload_count, failed = 0;
+    upload_count = 0;
+    memset(vram_staged, 0, sizeof(vram_staged));
+    for (int i = 0; i < n; ++i) {
+        const Upload* u = &uploads[i];
+        if (!TransferCopy(SCE_GXM_TRANSFER_FORMAT_U1U5U5U5_ABGR, u->data, (int)u->stride, 0, 0,
+                          vram16, VRAM_W * 2, u->x, u->y, u->w, u->h)) {
+            failed++;
+        }
+        TilesMark(vram_pending[frame_parity], u->x, u->y, u->x + u->w - 1, u->y + u->h - 1);
+    }
+    transfer_pending = true;
+    stats.uploads += (unsigned)n;
+    if (failed) {
+        /* the transfer engine refused: wait for the GPU and copy them on the CPU */
+        sceGxmFinish(context);
+        sceGxmTransferFinish();
+        for (int i = 0; i < n; ++i) {
+            const Upload* u = &uploads[i];
+            for (int row = 0; row < u->h; ++row) {
+                memcpy(vram16 + (size_t)(u->y + row) * VRAM_W + u->x,
+                       (const uint8_t*)u->data + (size_t)row * u->stride, (size_t)u->w * 2);
+            }
+        }
+    }
 }
 
 /* false if the GPU could not do it (the caller moves on the CPU) */
@@ -2771,7 +3015,12 @@ static bool GpuMoveNow(int sx, int sy, int dx, int dy, int w, int h) {
             /* fb was moved but vram16 not: let a resolve bring it over */
             TilesMark(gpu_dirty, dx, dy, dx + w - 1, dy + h - 1);
         } else {
-            TilesMark(vram_pending, dx, dy, dx + w - 1, dy + h - 1);
+            /* vram_cpu at once (the rectangles do not overlap) */
+            for (int row = 0; row < h; ++row) {
+                memcpy(vram_cpu + (size_t)(dy + row) * VRAM_W + dx,
+                       vram_cpu + (size_t)(sy + row) * VRAM_W + sx, (size_t)w * 2);
+            }
+            TilesMark(vram_pending[frame_parity], dx, dy, dx + w - 1, dy + h - 1);
             TilesMark(reads_now, sx, sy, sx + w - 1, sy + h - 1);
             TilesClearCovered(gpu_dirty, dx, dy, w, h);
             RowsChanged(dy, h);
@@ -2882,14 +3131,14 @@ static void CpuMove(int src_x, int src_y, int dst_x, int dst_y, int w, int h) {
     /* rows in the order that never reads a row already overwritten */
     for (int i = 0; i < h; ++i) {
         int row = dst_y > src_y ? h - 1 - i : i;
-        memcpy(line, vram16 + (size_t)(src_y + row) * VRAM_W + src_x, (size_t)w * 2);
-        uint16_t* out = vram16 + (size_t)(dst_y + row) * VRAM_W + dst_x;
+        memcpy(line, vram_cpu + (size_t)(src_y + row) * VRAM_W + src_x, (size_t)w * 2);
+        uint16_t* out = vram_cpu + (size_t)(dst_y + row) * VRAM_W + dst_x;
         for (int col = 0; col < w; ++col) {
             WriteTransfer(&out[col], line[col]);
         }
     }
     RowsChanged(dst_y, h);
-    CopyToFb(dst_x, dst_y, w, h);
+    SyncWrite(dst_x, dst_y, w, h, true);
     TilesClearCovered(gpu_dirty, dst_x, dst_y, w, h);
 }
 
@@ -2919,12 +3168,13 @@ static void XferClearImage(PS1_RECT* rect, u_char r, u_char g, u_char b) {
     TraceTransfer("clear", x, y, w, h);
     PrepareCpuWrite(x, y, x + w - 1, y + h - 1);
     for (int row = 0; row < h; ++row) {
-        uint16_t* out = vram16 + (size_t)(y + row) * VRAM_W + x;
+        uint16_t* out = vram_cpu + (size_t)(y + row) * VRAM_W + x;
         for (int col = 0; col < w; ++col) {
             out[col] = color;
         }
     }
     RowsChanged(y, h);
+    SyncWrite(x, y, w, h, false); /* fb: the fill below */
     BeforeFbWrite(x, y, x + w - 1, y + h - 1, false);
     UseState(&s);
     {
@@ -3099,6 +3349,11 @@ static void BeginNextFrame(void) {
         /* the regions we are about to overwrite were the frame before last's */
         sceGxmNotificationWait(&frame_notify[frame_parity]);
     }
+    /* that frame's transfers ran before its display scene (transfer sync) */
+    memset(vram_pending[frame_parity], 0, sizeof(vram_pending[frame_parity]));
+    stage_cursor = stage_block[frame_parity].base;
+    stage_end = stage_cursor + STAGE_REGION_BYTES;
+    stage_texture_count = 0;
     ResetPalettes();
     vertex_cursor = vertex_block[frame_parity].base;
     vertex_end = vertex_cursor + VERTEX_REGION_BYTES;
@@ -3279,6 +3534,7 @@ static void PlatformBackend_Present(void) {
     t0 = Vita_ProfileNow();
     EndScene();
     FlushMoves();
+    present_end_us += Vita_ProfileNow() - t0;
     if (vita_gxm_gpu_timing) {
         sceGxmFinish(context);
         gpu_fb_us += Vita_ProfileNow() - t0;
@@ -3330,6 +3586,7 @@ static void PlatformBackend_Present(void) {
      * PS1 buffer (x 320, a 32-pixel tile boundary at 3x) still makes it load
      * and store that buffer's first tile column -- the stale copy written
      * back showed as a 32-pixel band at the left of the picture. */
+    uint64_t tb = Vita_ProfileNow();
     sceGxmBeginScene(context,
                      (debug_deps ? SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY |
                                        (dependency_pending ? SCE_GXM_SCENE_VERTEX_WAIT_FOR_DEPENDENCY : 0)
@@ -3337,6 +3594,7 @@ static void PlatformBackend_Present(void) {
                          (transfer_pending ? SCE_GXM_SCENE_FRAGMENT_TRANSFER_SYNC : 0),
                      display_target, NULL, NULL, display_sync[back_buffer],
                      &display_surface[back_buffer], NULL);
+    present_begin_us += Vita_ProfileNow() - tb;
     dependency_pending = true;
     transfer_pending = false;
     sceGxmSetViewport(context, SCREEN_W * 0.5f, SCREEN_W * 0.5f, SCREEN_H * 0.5f,
@@ -3384,7 +3642,11 @@ static void PlatformBackend_Present(void) {
         overlay_frame_cb();
     }
     frame_notify[frame_parity].value = ++frame_counter;
-    sceGxmEndScene(context, NULL, &frame_notify[frame_parity]);
+    {
+        uint64_t te = Vita_ProfileNow();
+        sceGxmEndScene(context, NULL, &frame_notify[frame_parity]);
+        present_display_us += Vita_ProfileNow() - te;
+    }
     frame_used[frame_parity] = true;
     if (vita_gxm_gpu_timing) {
         uint64_t t = Vita_ProfileNow();
@@ -3406,10 +3668,16 @@ static void PlatformBackend_Present(void) {
         AutotraceCheck();
     }
     data.address = display_block[back_buffer].base;
-    sceGxmDisplayQueueAddEntry(display_sync[front_buffer], display_sync[back_buffer], &data);
-    front_buffer = back_buffer;
-    back_buffer = (back_buffer + 1) % DISPLAY_BUFFERS;
-    BeginNextFrame();
+    {
+        uint64_t tq = Vita_ProfileNow(), tn;
+        sceGxmDisplayQueueAddEntry(display_sync[front_buffer], display_sync[back_buffer], &data);
+        front_buffer = back_buffer;
+        back_buffer = (back_buffer + 1) % DISPLAY_BUFFERS;
+        tn = Vita_ProfileNow();
+        present_queue_us += tn - tq;
+        BeginNextFrame();
+        present_next_us += Vita_ProfileNow() - tn;
+    }
     Vita_ProfileAdd(VPROF_PRESENT, Vita_ProfileNow() - t1);
     gpu_stats.last_submit_time_us =
         GetElapsedMicroseconds(finish_time, SDL_GetPerformanceCounter());
@@ -3451,7 +3719,7 @@ static void ApplyDisplayPendingChanges(void) {
 static unsigned char* AllocRgb888Region(int x0, int y0, int w, int h) {
     unsigned char* pixels = malloc((size_t)w * h * 3);
     unsigned char* out = pixels;
-    if (!pixels || !vram16) {
+    if (!pixels || !vram_cpu) {
         free(pixels);
         return NULL;
     }
@@ -3460,7 +3728,7 @@ static unsigned char* AllocRgb888Region(int x0, int y0, int w, int h) {
     PrepareCpuRead(SDL_max(x0, 0), SDL_max(y0, 0), SDL_min(x0 + w, VRAM_W) - 1,
                    SDL_min(y0 + h, VRAM_H) - 1);
     for (int y = 0; y < h; ++y) {
-        const uint16_t* row = vram16 + ((y0 + y) & (VRAM_H - 1)) * VRAM_W;
+        const uint16_t* row = vram_cpu + ((y0 + y) & (VRAM_H - 1)) * VRAM_W;
         for (int x = 0; x < w; ++x) {
             uint16_t v = row[(x0 + x) & (VRAM_W - 1)];
             *out++ = color_5to8(v & 31);
@@ -3969,10 +4237,37 @@ void Vita_RenderStatsReport(unsigned frames) {
            " %u window breaks; %.2f breaks per frame for draws over texels sampled from fb\n",
            extent_inside, extent_scenes, extent_xmax, extent_ymax, stats.window_breaks,
            (double)stats.war_breaks / frames);
+    if (stats.staged || stats.uploads) {
+        printf("[gpu] staged CPU writes: %u (%u px), transfers into vram16 %u, scenes ended "
+               "for draws sampling them %u\n",
+               stats.staged, stats.staged_px, stats.uploads, stats.upload_breaks);
+    }
+    if (finish_causes[0].who) {
+        printf("[gpu] full GPU waits:");
+        for (unsigned i = 0; i < sizeof(finish_causes) / sizeof(finish_causes[0]) &&
+                             finish_causes[i].who; ++i) {
+            printf(" %s %u (%.1f ms);", finish_causes[i].who, finish_causes[i].n,
+                   finish_causes[i].us / 1000.0);
+        }
+        printf("\n");
+        memset(finish_causes, 0, sizeof(finish_causes));
+    }
     printf("[gpu] texel footprints: %u opaque primitives per frame\n",
            stats.footprint_opaque / frames);
     extent_scenes = extent_inside = 0;
     extent_xmax = extent_ymax = -1;
+    {
+        uint64_t thread[3]; /* zeros without the GPU thread */
+        Vita_GpuThreadTakeTimes(thread);
+        printf("[gpu] render thread per frame: idle %.2f, drawing %.2f, present %.2f ms (fb scene end "
+               "%.2f, display begin %.2f, display end %.2f, queue %.2f, next frame %.2f)\n",
+               thread[0] / 1000.0 / frames, thread[2] / 1000.0 / frames, thread[1] / 1000.0 / frames,
+               present_end_us / 1000.0 / frames, present_begin_us / 1000.0 / frames,
+               present_display_us / 1000.0 / frames, present_queue_us / 1000.0 / frames,
+               present_next_us / 1000.0 / frames);
+        present_end_us = present_begin_us = present_display_us = present_queue_us =
+            present_next_us = 0;
+    }
     if (vita_gxm_gpu_timing) {
         printf("[gpu] GPU time per frame: fb scenes %.2f ms, display scene %.2f ms\n",
                gpu_fb_us / 1000.0 / frames, gpu_display_us / 1000.0 / frames);
