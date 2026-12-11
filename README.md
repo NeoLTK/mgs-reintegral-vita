@@ -198,7 +198,7 @@ The PlayStation layout on the Vita's buttons, L1/R1 on the shoulder buttons.
 ## Known issues
 
 - Thin lines in some cutscenes (the elevator ride at the start of the
-  heliport), not checked again since the fix of the screen copies.
+  heliport).
 - Disc 2 has not been tested.
 
 ## Building from source
