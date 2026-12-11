@@ -244,6 +244,8 @@ int vita_camera_view;
 int vita_double_tap = 1;   /* the double taps (--vita-no-double-tap: off) */
 int vita_camera_speed = 2; /* --vita-camera-speed=1..4 */
 int vita_camera_follow = 1; /* --vita-camera-follow=1..5: classic, no limit, recentre, smooth, fluid */
+int vita_camera_height;     /* --vita-camera-height=0..2: the head, smooth, steady (game/camera.c) */
+int vita_autosave;          /* --vita-autosave: a save at each area entered (vita_autosave.c) */
 int vita_stealth;           /* --vita-stealth: the stealth camouflage, for tests (game/gamed.c) */
 int vita_test_stealth_only; /* --vita-test-stealth-only: and no other item */
 int vita_touch_deadzone = 1; /* --vita-touch-deadzone=0..3: the screen's edges ignored for L2/R2 */
@@ -396,6 +398,15 @@ static int HostMain(void) {
         if (follow && follow[0] >= '1' && follow[0] <= '5' && !follow[1]) {
             vita_camera_follow = follow[0] - '0';
         }
+    }
+    {
+        const char* height = VitaArgValue("--vita-camera-height=");
+        if (height && height[0] >= '0' && height[0] <= '2' && !height[1]) {
+            vita_camera_height = height[0] - '0';
+        }
+    }
+    if (HasArg("--vita-autosave")) {
+        vita_autosave = 1;
     }
     /* test hook: skip the first Codec line in its voice-request window
      * (menu/radio.c VitaTestCodecSkip) */

@@ -47,6 +47,8 @@ enum {
     OPT_DOUBLE_TAP,
     OPT_CAMERA_SPEED,  /* shown only with a third-person view */
     OPT_CAMERA_FOLLOW, /* shown only with a third-person view */
+    OPT_CAMERA_HEIGHT, /* shown only with a third-person view */
+    OPT_AUTOSAVE,      /* turning it on with an automatic save on the card asks first */
     OPT_COUNT
 };
 
@@ -115,6 +117,16 @@ static const Option options[OPT_COUNT] = {
       "Follows Snake's path, drawn behind him as fast as he moves; no flip on a half-turn,"
       " turning eases in and out."},
      5, 0},
+    {NULL, "Camera height", {"Head", "Smooth", "Steady"},
+     {"The camera follows the height of Snake's eyes: it bobs with him as he runs.",
+      "His eyes' height, smoothed: most of the bobbing goes, the rest follows a little late.",
+      "The floor under Snake, plus his eyes' height smoothed over half a second: no bobbing,"
+      " stairs followed at once, crouching eased."},
+     3, 0},
+    {"SAVES", "Auto save", {"Off", "On"},
+     {"No automatic save. An Auto Save already on the card stays there.",
+      "The game saves itself at each new area, in a slot of its own (Auto Save) replaced each"
+      " time; manual saves are left alone, and it does not count as a save."}},
 };
 
 static int values[OPT_COUNT]; /* the index of each option's value */
@@ -127,13 +139,14 @@ static void DefaultValues(void) {
     }
 }
 
-/* the camera speed and follow only matter, and show, with a third-person
- * view; the dead zone with L2/R2 on the front screen */
+/* the camera speed, follow and height only matter, and show, with a
+ * third-person view; the dead zone with L2/R2 on the front screen */
 static bool Visible(int i) {
     if (i == OPT_TOUCH_DEADZONE) {
         return values[OPT_TRIGGERS] == 0;
     }
-    return (i != OPT_CAMERA_SPEED && i != OPT_CAMERA_FOLLOW) || values[OPT_CAMERA] != 0;
+    return (i != OPT_CAMERA_SPEED && i != OPT_CAMERA_FOLLOW && i != OPT_CAMERA_HEIGHT) ||
+           values[OPT_CAMERA] != 0;
 }
 
 /* the args.txt flags this menu owns; "--resolution" takes a value, those
@@ -146,7 +159,8 @@ static const char* const menu_flags[] = {"--widescreen",        "--resolution",
                                          "--vita-camera-view=", "--vita-no-double-tap",
                                          "--vita-camera-tps" /* earlier */,
                                          "--vita-camera-speed=", "--vita-camera-follow=",
-                                         "--vita-camera-follow-manual" /* earlier */};
+                                         "--vita-camera-follow-manual" /* earlier */,
+                                         "--vita-camera-height=", "--vita-autosave"};
 
 static char* ReadArgs(void) {
     FILE* f = fopen(ARGS_PATH, "rb");
@@ -264,6 +278,11 @@ static void LoadValues(void) {
                 values[OPT_CAMERA_FOLLOW] = token[21] - '1';
             } else if (TokenIs(token, n, "--vita-camera-follow-manual")) {
                 values[OPT_CAMERA_FOLLOW] = 0; /* the classic one */
+            } else if (n == 22 && memcmp(token, "--vita-camera-height=", 21) == 0 &&
+                       token[21] >= '0' && token[21] <= '2') {
+                values[OPT_CAMERA_HEIGHT] = token[21] - '0';
+            } else if (TokenIs(token, n, "--vita-autosave")) {
+                values[OPT_AUTOSAVE] = 1;
             } else if (n > 17 && memcmp(token, "--vita-card-root=", 17) == 0) {
                 char root[128]; /* tests: their own memory cards (vita_card.c) */
                 size_t length = n - 17 < sizeof(root) - 1 ? n - 17 : sizeof(root) - 1;
@@ -371,6 +390,12 @@ static bool SaveValues(void) {
     if (values[OPT_CAMERA_FOLLOW] != options[OPT_CAMERA_FOLLOW].def) {
         fprintf(f, "--vita-camera-follow=%d\n", values[OPT_CAMERA_FOLLOW] + 1);
     }
+    if (values[OPT_CAMERA_HEIGHT] != options[OPT_CAMERA_HEIGHT].def) {
+        fprintf(f, "--vita-camera-height=%d\n", values[OPT_CAMERA_HEIGHT]);
+    }
+    if (values[OPT_AUTOSAVE]) {
+        fputs("--vita-autosave\n", f);
+    }
     if (text) {
         for (const char* line = text; *line;) {
             const char* end = LineEnd(line);
@@ -396,12 +421,14 @@ static bool SaveValues(void) {
  * this menu writes them; the others as args.txt has them */
 int Vita_SaveLiveSettings(void) {
     extern int vita_camera_view, vita_double_tap, vita_camera_speed, vita_camera_follow;
-    extern int vita_touch_deadzone, vita_l2r2_rear;
+    extern int vita_camera_height, vita_touch_deadzone, vita_l2r2_rear;
     LoadValues();
     values[OPT_CAMERA] = vita_camera_view;
     values[OPT_DOUBLE_TAP] = vita_double_tap ? 0 : 1;
     values[OPT_CAMERA_SPEED] = vita_camera_speed - 1;
     values[OPT_CAMERA_FOLLOW] = vita_camera_follow - 1;
+    values[OPT_CAMERA_HEIGHT] = vita_camera_height;
+    values[OPT_AUTOSAVE] = vita_autosave ? 1 : 0;
     values[OPT_TOUCH_DEADZONE] = vita_touch_deadzone;
     values[OPT_TRIGGERS] = vita_l2r2_rear ? 1 : 0;
     return SaveValues();
@@ -868,7 +895,7 @@ static int Wrap(int x, int y, int max_w, int line_h, const char* s, uint32_t rgb
 #define LIST_W 832
 #define LIST_Y 76
 #define SECTION_H 17
-#define ROW_H 25 /* eleven rows above the help box: the camera and touch settings shown */
+#define ROW_H 23 /* twelve rows above the help box: the camera and touch settings shown */
 #define HELP_Y 424
 #define HELP_H 52
 #define HELP_LINE 22
@@ -962,9 +989,104 @@ static void DrawChevron(int cx, int cy, int dir) {
     Strokes(cx, cy, 9, s, 2, 1.1f, C_ACCENT);
 }
 
+/* ^ or v at the list's edge: more options above or below */
+static void DrawChevronV(int cx, int cy, int dir) {
+    const float x = (float)cx + 0.5f, y = (float)cy + 0.5f, d = (float)dir * 3.5f;
+    const float s[8] = {x - 6.0f, y - d, x, y + d, x, y + d, x + 6.0f, y - d};
+    Strokes(cx, cy, 9, s, 2, 1.1f, C_ACCENT);
+}
+
+/* the list's scroll in pixels: the options taller than the room above the
+ * help box (the camera's settings shown) move up to keep the selected one,
+ * and its section's title, in view */
+static int list_scroll;
+#define LIST_BOTTOM (HELP_Y - 4)
+
+/* turning the automatic save on while the Auto Save holds progress no other
+ * save has: the question first (vita_autosave.c), three answers in a box
+ * over the menu */
+static bool dialog_open;
+static int dialog_choice;
+static char dialog_save[96]; /* the Auto Save: "Cell · 01:19 · Normal" */
+static const char* const dialog_answers[3] = {"Turn it on, replace it later",
+                                              "Keep auto save off", "Cancel"};
+#define DIALOG_W 620
+#define DIALOG_X ((SCREEN_W - DIALOG_W) / 2)
+#define DIALOG_Y 118
+#define DIALOG_ANSWER_Y (DIALOG_Y + 154) /* under three lines of text */
+#define DIALOG_ANSWER_H 40
+#define DIALOG_ANSWER_STEP 48
+#define DIALOG_H (DIALOG_ANSWER_Y - DIALOG_Y + 3 * DIALOG_ANSWER_STEP + 14)
+
+static void DrawDialog(void) {
+    char text[256];
+    FillRect(0, 0, SCREEN_W, SCREEN_H, 0x000000, 150);
+    FillRound(DIALOG_X, DIALOG_Y, DIALOG_W, DIALOG_H, 14, C_PANEL, 250);
+    FillRound(DIALOG_X + 14, DIALOG_Y + 18, 3, 30, 1, C_ACCENT, 255);
+    DrawText(DIALOG_X + 30, DIALOG_Y + 44, "Your Auto Save is further along", C_TEXT, FACE_BOLD,
+             26);
+    snprintf(text, sizeof(text),
+             "Auto Save: %s. No other save of that difficulty has played as long. With"
+             " automatic saves on, the next area you enter replaces it.",
+             dialog_save);
+    Wrap(DIALOG_X + 30, DIALOG_Y + 82, DIALOG_W - 60, HELP_LINE, text, C_TEXT_SOFT, FACE_REGULAR,
+         FS_HELP, true);
+    for (int i = 0; i < 3; ++i) {
+        int by = DIALOG_ANSWER_Y + i * DIALOG_ANSWER_STEP;
+        bool sel = i == dialog_choice;
+        FillRound(DIALOG_X + 24, by, DIALOG_W - 48, DIALOG_ANSWER_H, 9, sel ? C_ACCENT : C_PANEL_HI,
+                  255);
+        DrawText(DIALOG_X + 44, by + 27, dialog_answers[i], sel ? C_ON_ACCENT : C_TEXT, FACE_BOLD,
+                 FS_BUTTON);
+    }
+}
+
+/* the answer under a tap, or -1 */
+static int DialogAnswerAt(int x, int y) {
+    for (int i = 0; i < 3; ++i) {
+        int by = DIALOG_ANSWER_Y + i * DIALOG_ANSWER_STEP;
+        if (x >= DIALOG_X + 24 && x < DIALOG_X + DIALOG_W - 24 && y >= by &&
+            y < by + DIALOG_ANSWER_H) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 static void Draw(void) {
-    int y = LIST_Y;
+    int y = 0, top = 0, bottom = 0, total;
     memcpy(px, backdrop, SCREEN_W * SCREEN_H * 4);
+
+    /* where each option lies in the list, unscrolled: the selected one's
+     * span, the whole height */
+    for (int i = 0; i < OPT_COUNT; ++i) {
+        if (!Visible(i)) {
+            continue;
+        }
+        if (i == selected) {
+            top = y;
+        }
+        y += options[i].section ? SECTION_H : 0;
+        if (i == selected) {
+            bottom = y + ROW_H;
+        }
+        y += ROW_H;
+    }
+    total = y;
+    if (total <= LIST_BOTTOM - LIST_Y) {
+        list_scroll = 0;
+    } else if (selected < OPT_COUNT) {
+        if (top < list_scroll) {
+            list_scroll = top;
+        }
+        if (bottom > list_scroll + (LIST_BOTTOM - LIST_Y)) {
+            list_scroll = bottom - (LIST_BOTTOM - LIST_Y);
+        }
+    }
+    if (list_scroll > total - (LIST_BOTTOM - LIST_Y)) {
+        list_scroll = total > LIST_BOTTOM - LIST_Y ? total - (LIST_BOTTOM - LIST_Y) : 0;
+    }
+    y = LIST_Y - list_scroll;
 
     /* title */
     TextRun(LIST_X, 30, "MGS INTEGRAL  ·  PS VITA", C_ACCENT, FACE_BOLD, FS_SMALL, 2, true);
@@ -977,7 +1099,8 @@ static void Draw(void) {
     }
     FillRect(LIST_X, 70, LIST_W, 1, C_ACCENT_DIM, 170);
 
-    /* the options (the camera's settings only with the TPS camera) */
+    /* the options (the camera's settings only with the TPS camera), those
+     * scrolled out of the list's room left out */
     for (int i = 0; i < OPT_COUNT; ++i) {
         const Option* o = &options[i];
         bool sel = selected == i;
@@ -987,9 +1110,15 @@ static void Draw(void) {
             continue;
         }
         if (o->section) {
-            int w = TextRun(LIST_X, y + 15, o->section, C_ACCENT_DIM, FACE_BOLD, 14, 2, true);
-            FillRect(LIST_X + w + 14, y + 10, LIST_W - w - 14, 1, C_LINE, 255);
+            if (y >= LIST_Y && y + SECTION_H <= LIST_BOTTOM) {
+                int w = TextRun(LIST_X, y + 15, o->section, C_ACCENT_DIM, FACE_BOLD, 14, 2, true);
+                FillRect(LIST_X + w + 14, y + 10, LIST_W - w - 14, 1, C_LINE, 255);
+            }
             y += SECTION_H;
+        }
+        if (y < LIST_Y || y + ROW_H > LIST_BOTTOM) {
+            y += ROW_H;
+            continue;
         }
         item_x[i] = LIST_X;
         item_y[i] = y;
@@ -1009,6 +1138,13 @@ static void Draw(void) {
             DrawChevron(LIST_X + LIST_W - 26, y + ROW_H / 2 - 1, 1);
         }
         y += ROW_H;
+    }
+    /* in the right margin, beside the list's ends */
+    if (list_scroll > 0) {
+        DrawChevronV(LIST_X + LIST_W + 22, LIST_Y + 10, -1);
+    }
+    if (list_scroll + (LIST_BOTTOM - LIST_Y) < total) {
+        DrawChevronV(LIST_X + LIST_W + 22, LIST_BOTTOM - 10, 1);
     }
 
     /* what the selection does */
@@ -1087,6 +1223,9 @@ static void Draw(void) {
             DrawText(hx, cy + 5, reset, C_DIM, FACE_REGULAR, FS_SMALL);
         }
     }
+    if (dialog_open) {
+        DrawDialog();
+    }
 }
 
 /* ===== input ===== */
@@ -1104,10 +1243,25 @@ static int ItemAt(int x, int y) {
     return -1;
 }
 
+static void DialogAnswer(int answer) {
+    dialog_open = false;
+    if (answer == 0) {
+        values[OPT_AUTOSAVE] = 1; /* the next automatic save replaces it */
+    }
+    printf("[menu] auto save question: %s\n",
+           answer == 0 ? "turned on" : answer == 1 ? "kept off" : "cancelled");
+}
+
 /* 1: play, 2: continue, 0: back to the LiveArea, -1: still in the menu */
 static int Activate(int item, int step) {
     if (item < OPT_COUNT) {
         int count = ValueCount(item);
+        if (item == OPT_AUTOSAVE && !values[item] &&
+            Vita_AutosaveAheadText(dialog_save, sizeof(dialog_save))) {
+            dialog_open = true;
+            dialog_choice = 0;
+            return -1;
+        }
         values[item] = (values[item] + step + count) % count;
         return -1;
     }
@@ -1166,6 +1320,22 @@ int Vita_OptionsMenu(void) {
         } else {
             held = 0;
         }
+        if (dialog_open) {
+            /* the automatic save's question: nothing else until answered */
+            if (pressed & (SCE_CTRL_UP | SCE_CTRL_LEFT)) {
+                dialog_choice = (dialog_choice + 2) % 3;
+            }
+            if (pressed & (SCE_CTRL_DOWN | SCE_CTRL_RIGHT)) {
+                dialog_choice = (dialog_choice + 1) % 3;
+            }
+            if (pressed & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE)) {
+                DialogAnswer(dialog_choice);
+            } else if (pressed & SCE_CTRL_TRIANGLE) {
+                DialogAnswer(2);
+            }
+            dirty |= pressed != 0;
+            pressed = 0;
+        }
         if (pressed & SCE_CTRL_UP) {
             selected = NextItem(selected, -1);
             dirty = true;
@@ -1218,7 +1388,13 @@ int Vita_OptionsMenu(void) {
         memset(&touch, 0, sizeof(touch));
         if (sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1) >= 0) {
             bool down = touch.reportNum > 0;
-            if (down && !touching) {
+            if (down && !touching && dialog_open) {
+                int answer = DialogAnswerAt(touch.report[0].x / 2, touch.report[0].y / 2);
+                if (answer >= 0) {
+                    DialogAnswer(answer);
+                    dirty = true;
+                }
+            } else if (down && !touching) {
                 int item = ItemAt(touch.report[0].x / 2, touch.report[0].y / 2);
                 if (item >= 0) {
                     selected = item;

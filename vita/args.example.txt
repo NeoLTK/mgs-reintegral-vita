@@ -25,6 +25,10 @@
 #                          (--vita-camera-tps, from earlier versions, is 1)
 # --vita-camera-speed=N    its turning speed, 1 to 4 (2: normal)
 # --vita-camera-follow=N   its follow: 1 classic, 2 no limit, 3 recentre, 4 smooth, 5 fluid
+# --vita-camera-height=N   its height: 0 Snake's eyes (they bob as he runs), 1 smoothed,
+#                          2 steady (the floor under him, his eyes' height smoothed)
+# --vita-autosave          a save of its own (Auto Save, marked AUTO) at each new area,
+#                          replaced each time
 # --vita-no-double-tap     no double taps in game (by default, on the left of the front
 #                          screen's centre they cycle the views, on its right the follow)
 # The pause menu (Start) changes these in game and writes them back here.

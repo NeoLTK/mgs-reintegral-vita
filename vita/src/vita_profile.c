@@ -88,7 +88,10 @@ void Vita_ProfileReport(const char* tag) {
 }
 
 /* debug commands written by the PC (VitaBridge) into ux0:data/mgs/cmd.txt:
- * read, deleted, and handed line by line to the renderer */
+ * read, deleted, and handed line by line to the renderer, but "autosave"
+ * (vita_autosave.c), run here on the game's thread */
+void Vita_AutosaveDebug(void);
+
 static void PollCommands(void) {
     static const char path[] = VITA_DATA_DIR "/cmd.txt";
     char text[512];
@@ -111,7 +114,9 @@ static void PollCommands(void) {
     text[n] = 0;
     for (char* line = strtok(text, "\r\n"); line; line = strtok(NULL, "\r\n")) {
         printf("[cmd] %s\n", line);
-        if (Vita_RenderCommand) {
+        if (strcmp(line, "autosave") == 0) {
+            Vita_AutosaveDebug();
+        } else if (Vita_RenderCommand) {
             Vita_RenderCommand(line);
         }
     }

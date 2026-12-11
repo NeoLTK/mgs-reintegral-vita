@@ -79,18 +79,42 @@ The PlayStation layout on the Vita's buttons, L1/R1 on the shoulder buttons.
   double tap on the left of the front screen's centre cycles the views, on its
   right the third-person follow modes (v1 classic, v2 no limit, v3 recentre,
   v4 smooth, v5 fluid: it follows Snake's path and eases its turns); with the
-  original cameras both change the view. The scenery was built for the
-  original cameras: expect holes and missing walls.
+  original cameras both change the view. Its height follows Snake's eyes,
+  which bob as he runs, or (Options or pause menu → Camera height) the same
+  smoothed, or steady: the floor under him plus his eyes' height smoothed,
+  no bobbing. The scenery was built for the original cameras: expect holes
+  and missing walls.
 - **Pause menu:** under PAUSE (Start), the D-pad or the left stick and Cross or
-  Circle change the view, the follow, the camera speed, the double taps, the
-  touch dead zone and L2/R2, which are kept in `args.txt`. It also has a quick
+  Circle change the view, the follow, the camera speed and height, the double
+  taps, the touch dead zone and L2/R2, which are kept in `args.txt`. It also has a quick
   save, a quick load and a way back to the title screen (the last two ask for
   a second press). The quick save is a memory card save, the same as a Codec
   save, listed by the game's load menu: it replaces the save in use (the last
   one loaded or written, from the game's menus or the pause menu), or adds an
   entry in a new game. The quick load loads the save in use. Like a Codec
   save, a load resumes at the entry of the area. A full card with no save in
-  use shows CARD FULL.
+  use shows CARD FULL. Right on the quick save or the quick load (a triangle
+  marks them) opens a page listing the saves of a card, the one in use
+  marked: a new save or one to save over, the save to load; Square erases a
+  save, L1 or R1 shows the other card, Left or Triangle comes back. Saving
+  over a save, loading and erasing ask for a second press.
+- **Auto save** (off by default; Options → Auto save, or the first line of the
+  pause menu's save page): at each new area, once Snake is in control, the
+  game saves itself in a slot of its own, Auto Save, replaced each time, and
+  says AUTOSAVE COMPLETE, AUTOSAVE FAILED - MEMORY FULL (no free block on
+  card 1) or AUTOSAVE FAILED at the top of the screen. Every save list shows
+  it first, marked AUTO in orange (the game's load menu and Codec saves
+  included); manual saves never write over it (the Codec refuses it), the
+  game does not count it as a save, and Continue resumes it when it is the
+  newest save. When the Auto Save holds progress no other save has (no other
+  save of its difficulty has played as long), what would replace it with less
+  asks first, at the moment it is chosen: with automatic saves on, NEW GAME
+  once the difficulty is chosen, and loading another save from the title
+  screen or the pause menu; and turning automatic saves on, in game only if
+  the game in progress is behind it. The question shows both saves and offers
+  to go on (the next automatic save replacing it), to go on with automatic
+  saves off, or to cancel. Neither turning it off nor any answer erases the
+  Auto Save: only the next automatic save that works replaces it.
 
 ## Known issues
 

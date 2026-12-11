@@ -198,6 +198,7 @@ add_executable(mgs_vita ${RE_HOST_SOURCES}
     ${VITA_SRC}/vita_pause.c              # settings and quick save in the pause screen
     ${VITA_SRC}/vita_card.c               # the memory card side of the quick save, Continue
     ${VITA_SRC}/vita_livearea.c           # the LiveArea Continue item, shown with a save
+    ${VITA_SRC}/vita_autosave.c           # a save at each area entered, and its warnings
     ${VITA_SRC}/vita_threads.c
     ${VITA_SRC}/vita_crash.c
     ${VITA_SRC}/vita_log.c
@@ -218,7 +219,7 @@ set_source_files_properties(${RE}/src/main.c
     PROPERTIES COMPILE_DEFINITIONS "main=reintegral_main")
 set_source_files_properties(
     ${VITA_SRC}/vita_main.c ${VITA_SRC}/vita_menu.c ${VITA_SRC}/vita_pause.c ${VITA_SRC}/vita_card.c
-    ${VITA_SRC}/vita_livearea.c
+    ${VITA_SRC}/vita_livearea.c ${VITA_SRC}/vita_autosave.c
     ${VITA_SRC}/vita_threads.c
     ${VITA_SRC}/vita_crash.c ${VITA_SRC}/vita_log.c ${VITA_SRC}/vita_selftest.c
     ${VITA_SRC}/vita_shader.c

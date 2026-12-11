@@ -28,18 +28,48 @@ int Vita_LiveAreaRequest(void);
 int Vita_OptionsMenu(void);
 
 /* vita_card.c: the memory card side of the pause menu's quick save and quick
- * load, and of the options menu's Continue */
+ * load, of its save and load pages, and of the options menu's Continue */
 enum {
-    VITA_CARD_DONE = 1,        /* saved, or loading */
+    VITA_CARD_DONE = 1,        /* saved, loading or erased */
     VITA_CARD_NOT_HERE = 0,    /* no save now: a stage change, a demo, a game over */
     VITA_CARD_FULL = -1,       /* no free block and no current save to replace */
     VITA_CARD_ERROR = -2,      /* the card failed */
-    VITA_CARD_NONE = -3,       /* no current save to load */
+    VITA_CARD_NONE = -3,       /* no current save to load, or that save is gone */
     VITA_CARD_OTHER_GAME = -4, /* a save of another difficulty or costume */
 };
 void Vita_CardSetRoot(const char* root); /* --vita-card-root=DIR, for tests */
 int Vita_CardQuickSave(void);
 int Vita_CardQuickLoad(void);
+/* the pages: the game saves on a card (port 0 or 1), the automatic save
+ * first, the others by file name */
+#define VITA_CARD_SAVES 15
+typedef struct {
+    char name[21];  /* the file */
+    char place[24]; /* "Heliport" */
+    char time[6];   /* "00:18": the play time */
+    char level[3];  /* "NM": the difficulty */
+    int disc;       /* 1 or 2, 0 unreadable */
+    int current;    /* the save in use */
+    int autosave;   /* the automatic save */
+    int game_level; /* GM_GameLevel: -1 very easy to 3 extreme */
+    int seconds;    /* the play time, in seconds */
+} VitaCardSave;
+int Vita_CardSaves(int port, VitaCardSave* saves, int* free_blocks); /* count or an error */
+int Vita_CardSaveTo(int port, const char* name); /* replaces that save; NULL: a new one */
+int Vita_CardLoadFrom(int port, const char* name);
+int Vita_CardEraseSave(int port, const char* name);
+int Vita_CardCurrentPort(void);        /* the card of the save in use, -1 without one */
+const char* Vita_CardCurrentName(void); /* its file, NULL without one */
+int Vita_CardDescribe(int port, const char* name, VitaCardSave* save); /* 1: a valid save */
+void Vita_CardDescribeGame(VitaCardSave* save); /* the game in progress, as a save */
+/* the automatic save's slot (vita_autosave.c) */
+int Vita_CardAutoSave(void);
+int Vita_CardIsAutoSave(int port, const char* name);
+/* 1 when the automatic save holds progress no other save has: no other game
+ * save of its difficulty, on either card, nor other (NULL: none), has played
+ * as long. autosave: its description. */
+int Vita_CardAutoSaveAhead(const VitaCardSave* other, VitaCardSave* autosave);
+void Vita_CardSaveText(const VitaCardSave* save, char* text, unsigned int size);
 int Vita_CardContinueInfo(char* text, unsigned int size);
 int Vita_CardPrepareContinue(const char* path);
 void Vita_CardCancelContinue(void);
@@ -49,5 +79,32 @@ int Vita_CardTestRoot(void);
 /* vita_livearea.c: the LiveArea's Continue item shown only with a save to
  * continue (the game rewrites that frame of its LiveArea) */
 void Vita_LiveAreaSyncContinue(void);
+
+/* vita_autosave.c: the automatic save at each area entered (--vita-autosave).
+ * Starting a new game or loading another save, with the feature on, and
+ * turning it on, ask first when the automatic save holds progress no other
+ * save has (Vita_CardAutoSaveAhead): the question's answers are */
+enum { VITA_AUTOSAVE_KEEP_ON, VITA_AUTOSAVE_TURN_OFF, VITA_AUTOSAVE_CANCEL };
+extern int vita_autosave; /* vita_main.c: the setting */
+void Vita_AutosaveSession(void); /* a game started or loaded */
+void Vita_AutosaveFrame(void);   /* every frame out of the pause screen */
+void Vita_AutosaveTurnOff(void); /* off, and written to args.txt */
+/* 1 with the question open (its answer: Vita_AskResult), 0 when nothing
+ * needs asking: the title's NEW GAME at that difficulty, loading that save
+ * (from the pause menu or the game's list), turning the feature on in game */
+int Vita_AutosaveAskNewGame(int level);
+int Vita_AutosaveAskLoad(int port, const char* name, int in_pause);
+int Vita_AutosaveAskTurnOn(void);
+/* the options menu: 1 when turning the feature on asks first, with the
+ * automatic save described ("Cell · 01:19 · Normal") */
+int Vita_AutosaveAheadText(char* text, unsigned int size);
+
+/* vita_pause.c: the automatic save's question over the game's menus (the
+ * pause screen, the title screen, the game's load list) and a short notice */
+enum { VITA_ASK_NEW_GAME, VITA_ASK_LOAD, VITA_ASK_TURN_ON };
+void Vita_AskOpen(int kind, const VitaCardSave* autosave, const VitaCardSave* other, int in_pause);
+int Vita_AskResult(void); /* -1 while open, then its answer (VITA_AUTOSAVE_KEEP_ON...) */
+void Vita_AskClose(void);
+void Vita_Notice(const char* title, const char* text);
 
 #endif

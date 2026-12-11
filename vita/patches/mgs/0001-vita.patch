@@ -69,10 +69,10 @@ index c6f0101088ce4736e205292a0b12e44e13cc816d..30018472c9ff87a8cf334943093d62e9
      work->field_A44 = work->control.mov;
      work->field_A60 = work->control.mov;
 diff --git a/source/game/camera.c b/source/game/camera.c
-index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..dfb9dcb271a8384d3f63cabd784f15fe563ae77b 100644
+index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..0b9b5721d90a181f1d2c89a8bf63a716e4e661d8 100644
 --- a/source/game/camera.c
 +++ b/source/game/camera.c
-@@ -921,6 +921,464 @@ void GM_PanCamera(SVECTOR *pan)
+@@ -921,6 +921,555 @@ void GM_PanCamera(SVECTOR *pan)
      GV_AddVec3(&svec_800ABA88, pan, &svec_800ABA88);
  }
  
@@ -109,6 +109,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..dfb9dcb271a8384d3f63cabd784f15fe
 +extern int vita_camera_view;   /* 0 the game's cameras, 1 near, 2 far */
 +extern int vita_camera_speed;  /* 1..4, 2 by default (--vita-camera-speed=N) */
 +extern int vita_camera_follow; /* 1..5 (--vita-camera-follow=N) */
++extern int vita_camera_height; /* 0 head, 1 smooth, 2 steady (--vita-camera-height=N) */
 +extern int vita_view_toggle;   /* double taps not handled yet (vita_input.c): */
 +extern int vita_follow_toggle; /* the centre's left half, its right half */
 +void Vita_RightStick(int *x, int *y); /* -128..127 each, 0 in the dead zone */
@@ -286,6 +287,88 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..dfb9dcb271a8384d3f63cabd784f15fe
 +    tps_target.vz = (short)v5_pos[2];
 +}
 +
++/* Height (--vita-camera-height=N, the pause and options menus). The point
++   looked at is at Snake's eyes, which come from his head's bone
++   (chara/snake/sna_init.c) and bob as he runs, by up to 70 units about four
++   times a second; his control point bobs too (control.height follows the
++   animation). Measured at the heliport: standing, the eyes 1498 above the
++   floor, running 1376 to 1442, crouched 818, crawling 340 to 860.
++    0 head: the eyes as they are.
++    1 smooth: their height through two 0.1 s lags: the bob cut to an eighth,
++      everything else followed about 0.2 s late.
++    2 steady: the floor under him (control.levels[0]) through a 0.08 s lag,
++      plus the eyes' height above it through two 0.25 s lags: the bob cut to
++      a fortieth, stairs and slopes followed at once, a crouch eased over
++      about half a second. A sudden change of floor (a ledge, the top of a
++      ladder) moves into the second part: the camera stays where it is, then
++      follows the eyes. */
++#define TPS_HEIGHT_SMOOTH 0.10f /* s, each of the two lags */
++#define TPS_HEIGHT_STANCE 0.25f /* s, each of the two lags */
++#define TPS_HEIGHT_FLOOR  0.08f /* s */
++#define TPS_HEIGHT_STEP   250   /* a floor change larger than this in one frame is sudden */
++#define TPS_HEIGHT_NONE   30000 /* levels[0] beyond this: no floor */
++
++static int   th_mode = -1; /* the mode the state below is for, -1 none */
++static float th_a, th_b;   /* smooth: the eyes' height; steady: above the floor */
++static float th_floor;     /* steady: the floor */
++static int   th_last_floor;
++
++static int TpsHeight(int eye_y, int reset)
++{
++    int   frames = GV_PassageTime < 1 ? 1 : GV_PassageTime > 4 ? 4 : GV_PassageTime;
++    int   mode = vita_camera_height, floor_y, jump;
++    float t = frames / 60.0f, k, value;
++
++    if (mode < 1 || mode > 2)
++    {
++        th_mode = -1;
++        return eye_y;
++    }
++    reset |= th_mode != mode;
++    if (mode == 1)
++    {
++        if (reset)
++        {
++            th_a = th_b = (float)eye_y;
++        }
++        k = 1.0f - expf(-t / TPS_HEIGHT_SMOOTH);
++        th_a += ((float)eye_y - th_a) * k;
++        th_b += (th_a - th_b) * k;
++        value = th_b;
++    }
++    else
++    {
++        floor_y = GM_PlayerControl->levels[0];
++        if (floor_y > TPS_HEIGHT_NONE || floor_y < -TPS_HEIGHT_NONE)
++        {
++            floor_y = reset ? eye_y : th_last_floor; /* none: keep the last one */
++        }
++        if (reset)
++        {
++            th_floor = (float)floor_y;
++            th_a = th_b = (float)(eye_y - floor_y);
++        }
++        else
++        {
++            jump = floor_y - th_last_floor;
++            if (jump > TPS_HEIGHT_STEP || jump < -TPS_HEIGHT_STEP)
++            {
++                th_floor += (float)jump;
++                th_a -= (float)jump;
++                th_b -= (float)jump;
++            }
++        }
++        th_last_floor = floor_y;
++        th_floor += ((float)floor_y - th_floor) * (1.0f - expf(-t / TPS_HEIGHT_FLOOR));
++        k = 1.0f - expf(-t / TPS_HEIGHT_STANCE);
++        th_a += ((float)(eye_y - floor_y) - th_a) * k;
++        th_b += (th_a - th_b) * k;
++        value = th_floor + th_b;
++    }
++    th_mode = mode;
++    return (int)floorf(value + 0.5f);
++}
++
 +/* TPS_ON: the third-person camera; TPS_WALL: Snake against a wall, the
 +   stage's view with the third-person controls; TPS_OFF: the stage's camera */
 +enum { TPS_OFF, TPS_ON, TPS_WALL };
@@ -332,6 +415,14 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..dfb9dcb271a8384d3f63cabd784f15fe
 +    MENU_Locate(161 - width / 2, 37, 0x10); /* its shadow, drawn under it */
 +    MENU_Color(1, 1, 1);
 +    MENU_Printf("%s", name);
++}
++
++/* a message there for a number of game frames, as the view's name after a
++   double tap (vita/src/vita_autosave.c: how the automatic save went) */
++void Vita_ShowLabel(const char *text, int frames)
++{
++    tps_label_text = text;
++    tps_label = frames;
 +}
 +
 +static void VitaTpsCamera(void)
@@ -416,7 +507,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..dfb9dcb271a8384d3f63cabd784f15fe
 +    distance = vita_camera_view == 2 ? TPS_TRACK_FAR : TPS_TRACK;
 +
 +    eye = GM_SnakeCamera.position;
-+    eye.vy += TPS_HEIGHT;
++    eye.vy = TpsHeight(eye.vy, !tps_active) + TPS_HEIGHT; /* see TpsHeight */
 +    facing = GM_SnakeCamera.rotate2.vy & 0xFFF;
 +    if (!tps_active)
 +    {
@@ -537,7 +628,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..dfb9dcb271a8384d3f63cabd784f15fe
  static void Act(GV_ACT *work)
  {
      int changed;
-@@ -960,6 +1418,9 @@ static void Act(GV_ACT *work)
+@@ -960,6 +1509,9 @@ static void Act(GV_ACT *work)
              camera_act_helper4_8002F78C();
          }
  
@@ -548,7 +639,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..dfb9dcb271a8384d3f63cabd784f15fe
              &gUnkCameraStruct2_800B7868.position,
              &gUnkCameraStruct2_800B7868.target,
 diff --git a/source/game/gamed.c b/source/game/gamed.c
-index 53871f60828ac1400a76f1fa0f8acbbcc3b383bc..45e1f635e15687cbc59d1c7de39225cf363697ae 100644
+index 53871f60828ac1400a76f1fa0f8acbbcc3b383bc..74521240135608e80d8c8bd0ece0ebd109582de9 100644
 --- a/source/game/gamed.c
 +++ b/source/game/gamed.c
 @@ -239,6 +239,70 @@ static void GM_ShowPauseScreen(void)
@@ -622,7 +713,7 @@ index 53871f60828ac1400a76f1fa0f8acbbcc3b383bc..45e1f635e15687cbc59d1c7de39225cf
  static void GM_TogglePauseScreen(void)
  {
      int var1;
-@@ -421,6 +485,47 @@ static void Act(Work *work)
+@@ -421,10 +485,62 @@ static void Act(Work *work)
  
  #ifdef MGS_NATIVE
          MgsBonusItemsApply(GM_GetArea(0));
@@ -670,6 +761,21 @@ index 53871f60828ac1400a76f1fa0f8acbbcc3b383bc..45e1f635e15687cbc59d1c7de39225cf
  #endif
          if ((GM_LoadRequest & 0x10) != 0)
          {
+             GCL_SaveVar();
++#ifdef __vita__
++            {
++                /* an area entered (the stage's load command: script.c
++                   LoadCmd without -n, or a restart with -s), its entry
++                   snapshot taken: the automatic save's moment
++                   (vita/src/vita_autosave.c). Loading a save, Continue and
++                   a game over's continue restore one instead. */
++                void Vita_AreaEntered(const char *area);
++                Vita_AreaEntered(GM_GetArea(0));
++            }
++#endif
+         }
+ 
+         printf("exec scenario\n");
 diff --git a/source/game/motion.c b/source/game/motion.c
 index 2ce17e256ac63b1d2e4e653890e89bbdc56d6bcc..559f74422e5bd35738b92b05e10b5b455ea26766 100644
 --- a/source/game/motion.c
@@ -788,10 +894,10 @@ index e71e1af7c2642164da59d9c4ef01a8efc2f78d48..36b7f2b7e9056a909fbdfbc064431d84
      }
  
 diff --git a/source/menu/datasave.c b/source/menu/datasave.c
-index aa57dacd84d6308415ead80cc401ce34bae05c63..3b70b0d6c60ae0a59dd7fdd2da22031a04095594 100644
+index aa57dacd84d6308415ead80cc401ce34bae05c63..f608f35c9204c34e764be5de6de4410710d4597c 100644
 --- a/source/menu/datasave.c
 +++ b/source/menu/datasave.c
-@@ -45,6 +45,13 @@ int                         SECTION(".sbss") dword_800ABB94;
+@@ -45,6 +45,36 @@ int                         SECTION(".sbss") dword_800ABB94;
  
  extern char *MGS_MemoryCardName; /* in main.c */
  
@@ -800,12 +906,35 @@ index aa57dacd84d6308415ead80cc401ce34bae05c63..3b70b0d6c60ae0a59dd7fdd2da22031a
 +void Vita_CardWritten(int port, const char *name);
 +void Vita_CardLoaded(int port, const char *name);
 +void Vita_CardErased(int port, const char *name);
++/* the automatic save (vita/src/vita_card.c, vita_autosave.c): marked AUTO and
++   first in the list, never saved over from here; loading another save asks
++   first when it holds progress no other save has (vita/src/vita_pause.c's
++   question, answered 0 go on, 1 go on with the feature off, 2 cancel) */
++int  Vita_CardIsAutoSave(int port, const char *name);
++int  Vita_AutosaveAskLoad(int port, const char *name, int in_pause);
++int  Vita_AskResult(void);
++void Vita_AutosaveTurnOff(void);
++void Vita_Notice(const char *title, const char *text);
++
++static int vita_pending = -1; /* the file chosen, the question asking */
++
++static int VitaAutoRow(int port, const MENU_CURPOS *pos)
++{
++    char name[48];
++
++    if (port < 0 || pos->num < 0 || pos->num >= 16 || pos->mes[0] != 'G')
++    {
++        return 0;
++    }
++    snprintf(name, sizeof(name), "%.12s%s", MGS_MemoryCardName, pos->mes);
++    return Vita_CardIsAutoSave(port, name);
++}
 +#endif
 +
  extern char aRequestX[];
  extern char aResultX[];
  
-@@ -264,6 +271,12 @@ STATIC int saveFile_8004983C(MEMCARD *pMemcard)
+@@ -264,6 +294,12 @@ STATIC int saveFile_8004983C(MEMCARD *pMemcard)
          }
      }
  
@@ -818,7 +947,7 @@ index aa57dacd84d6308415ead80cc401ce34bae05c63..3b70b0d6c60ae0a59dd7fdd2da22031a
      GV_FreeMemory(GV_PACKET_MEMORY0, buffer);
      GM_PadResetDisable = FALSE;
      return success;
-@@ -379,6 +392,12 @@ STATIC int loadFile_80049CE8(MEMCARD *pMemcard, int idx)
+@@ -379,6 +415,12 @@ STATIC int loadFile_80049CE8(MEMCARD *pMemcard, int idx)
          }
      }
  
@@ -831,7 +960,7 @@ index aa57dacd84d6308415ead80cc401ce34bae05c63..3b70b0d6c60ae0a59dd7fdd2da22031a
      GV_FreeMemory(GV_PACKET_MEMORY0, buf);
      GM_PadResetDisable = FALSE;
      return success;
-@@ -720,6 +739,9 @@ loop_52:
+@@ -720,6 +762,9 @@ loop_52:
                          init_file_mode_helper_helper_helper3_80049E94(0x45000003);
                          goto block_72;
                      }
@@ -841,7 +970,7 @@ index aa57dacd84d6308415ead80cc401ce34bae05c63..3b70b0d6c60ae0a59dd7fdd2da22031a
  
                      pMemcard = memcard_files(dword_800AB6FC);
                      mcd_last_file_800ABB68[dword_800AB6FC] = pMemcard;
-@@ -936,7 +958,9 @@ STATIC void menu_radio_do_file_mode_helper2_8004A87C(int idx, int param_2, int p
+@@ -936,7 +981,9 @@ STATIC void menu_radio_do_file_mode_helper2_8004A87C(int idx, int param_2, int p
      pElem = &stru_800ABB7C->field_0_array[idx];
  
      // Callers call this function with: idx2 = -1 ... 4
@@ -852,7 +981,148 @@ index aa57dacd84d6308415ead80cc401ce34bae05c63..3b70b0d6c60ae0a59dd7fdd2da22031a
  
      pElem->field_8_pFn = menu_radio_do_file_mode_helper2_helper_8004A4C4;
      pElem->field_C_unk1 = (RadioFileModeUnk1 *)pUnk; // TODO: Fix cast
-@@ -2469,3 +2493,174 @@ void menu_radio_8004D35C(void)
+@@ -1361,6 +1408,17 @@ STATIC void menu_radio_do_file_mode_save_memcard_8004B0A0(MenuWork *work, u_long
+                 config.ypos = s6 + 3;
+                 snprintf(discnum, sizeof(discnum), "DISC %d", ((pos->mes[5] - new_var) >> 3) + 1);
+                 _menu_number_draw_string(prim, &config, discnum);
++#ifdef __vita__
++                if (VitaAutoRow(dword_800AB6FC, pos))
++                {
++                    /* the automatic save, in orange before the disc */
++                    config.xpos = s8 + 146;
++                    config.ypos = s6 + 3;
++                    config.color = 0x665AB4E6;
++                    _menu_number_draw_string(prim, &config, "AUTO");
++                    config.color = 0x66748956;
++                }
++#endif
+             }
+             else
+             {
+@@ -1607,6 +1665,21 @@ STATIC int menu_radio_do_file_mode_helper12_8004BA80(MenuWork *work, MEMCARD *pM
+         }
+     }
+ 
++#ifdef __vita__
++    /* the automatic save first, as in the pause menu's pages */
++    for (i = 1; i < pIter - info->menu; i++)
++    {
++        if (VitaAutoRow(pMemcard->port, &info->menu[i]))
++        {
++            MENU_CURPOS row = info->menu[i];
++
++            memmove(&info->menu[1], &info->menu[0], i * sizeof(MENU_CURPOS));
++            info->menu[0] = row;
++            break;
++        }
++    }
++#endif
++
+     if (dword_800ABB48 == 0 && pMemcard->free_blocks >= data_info->blocks_count)
+     {
+         memcpy(pIter->mes, "", 1);
+@@ -1643,6 +1716,13 @@ STATIC int menu_radio_do_file_mode_helper12_8004BA80(MenuWork *work, MEMCARD *pM
+     {
+         info->current = dword_800AB6EC;
+     }
++#ifdef __vita__
++    /* saving: not on the automatic save, which only its own saves replace */
++    if (dword_800ABB48 == 0 && info->max_num > 1 && VitaAutoRow(pMemcard->port, &info->menu[info->current]))
++    {
++        info->current = 1;
++    }
++#endif
+ 
+     info->top = 0;
+     info->message = param_3;
+@@ -1737,6 +1817,64 @@ STATIC int menu_radio_do_file_mode_helper13_8004BCF8(GV_PAD *pPad, int *pOut, SE
+     return 0;
+ }
+ 
++#ifdef __vita__
++/* helper13 for the list of game saves: saving over the automatic save is
++   refused, loading another save may ask first; the list waits meanwhile */
++static int VitaFileChoice(GV_PAD *pPad, int *pOut, SELECT_INFO *info)
++{
++    MEMCARD *card = dword_800AB6FC >= 0 ? mcd_last_file_800ABB68[dword_800AB6FC] : NULL;
++    int      remembered = dword_800AB6EC;
++    char    *name;
++
++    if (vita_pending >= 0)
++    {
++        int answer = Vita_AskResult();
++
++        if (answer < 0)
++        {
++            return 0;
++        }
++        *pOut = vita_pending;
++        vita_pending = -1;
++        if (answer == 2)
++        {
++            return 0; /* cancelled: back to the list */
++        }
++        if (answer == 1)
++        {
++            Vita_AutosaveTurnOff();
++        }
++        return 1;
++    }
++    if (!menu_radio_do_file_mode_helper13_8004BCF8(pPad, pOut, info))
++    {
++        return 0;
++    }
++    if (!card || *pOut < 0 || *pOut >= card->file_count || data_info->field_0[0] != 'G')
++    {
++        return 1;
++    }
++    name = card->files[*pOut].name;
++    if (dword_800ABB48 == 0)
++    {
++        if (Vita_CardIsAutoSave(card->port, name))
++        {
++            dword_800AB6EC = remembered;
++            GM_SeSet2(0, 0x3F, SE_BUZZER);
++            Vita_Notice("THE AUTO SAVE", "ONLY AUTO SAVES REPLACE IT");
++            return 0;
++        }
++        return 1;
++    }
++    if (Vita_AutosaveAskLoad(card->port, name, 0))
++    {
++        vita_pending = *pOut;
++        return 0;
++    }
++    return 1;
++}
++#endif
++
+ STATIC const char *gMemoryCardNames_8009EC00[] = {
+     "MEMORY CARD 1",    // 0
+     "MEMORY CARD 2"     // 1
+@@ -1975,6 +2113,9 @@ int menu_radio_do_file_mode(MenuWork *work, GV_PAD *pPad)
+         GM_SeSet2(0, 0x3F, SE_MENU_SELECT);
+         dword_800AB6F4 = 0;
+         dword_800AB6FC = -1;
++#ifdef __vita__
++        vita_pending = -1;
++#endif
+         break;
+     case 1:
+         menu_radio_do_file_mode_helper2_8004A87C(3, 160, 0x80, 0, -1);
+@@ -2203,7 +2344,11 @@ int menu_radio_do_file_mode(MenuWork *work, GV_PAD *pPad)
+             textConfig2.color = 0x66748956;
+             _menu_number_draw_string2(work->prim, &textConfig2, "PRESS * TO SELECT MEMORY CARD");
+         }
++#ifdef __vita__
++        if (VitaFileChoice(pPad, &res3, dword_800ABB70) != 0)
++#else
+         if (menu_radio_do_file_mode_helper13_8004BCF8(pPad, &res3, dword_800ABB70) != 0)
++#endif
+         {
+             printf("Res %d\n", res3);
+             dword_800ABB70->enable = 0;
+@@ -2469,3 +2614,195 @@ void menu_radio_8004D35C(void)
  {
      sub_8004124C(&Work);
  }
@@ -888,10 +1158,12 @@ index aa57dacd84d6308415ead80cc401ce34bae05c63..3b70b0d6c60ae0a59dd7fdd2da22031a
 +    return value;
 +}
 +
-+/* the name the load menu shows for an area code, or NULL */
-+const char *Vita_GameSaveAreaName(int code)
++/* the place a save made now names, as the load menu shows it */
++const char *Vita_GameSavePlace(void)
 +{
-+    return code >= 1 && code <= VITA_AREA_COUNT ? vita_area_names[code - 1] : NULL;
++    int area = Vita_GameSaveArea();
++
++    return vita_area_names[area < 1 ? 0 : area > VITA_AREA_COUNT ? VITA_AREA_COUNT - 1 : area - 1];
 +}
 +
 +/* letters, digits, '.' and '/' in full-width Shift-JIS, anything else as a
@@ -931,9 +1203,15 @@ index aa57dacd84d6308415ead80cc401ce34bae05c63..3b70b0d6c60ae0a59dd7fdd2da22031a
 + * in name (MEMCARD_NAME_MAX + 1 bytes), ending with the first letter from A
 + * to P that leaves it different from the count names in taken (each
 + * MEMCARD_NAME_MAX + 1 bytes). Returns 0, with the save counter put back,
-+ * when the save would not resume the stage in play (a stage change). */
-+int Vita_MakeGameSave(char *buffer, char *name, const char *taken, int count)
++ * when the save would not resume the stage in play (a stage change).
++ * counted 0 (the automatic save, vita/src/vita_autosave.c): the game goes on
++ * as if no save was made, neither counted (GM_SaveCount, the score screen's
++ * saves, the file holding the count unchanged) nor taken as the last save
++ * (GM_LastSaveHours and Seconds, which Ocelot's torture reads,
++ * chara/torture/revolver.c; the file has its own time there, as any save). */
++int Vita_MakeGameSave(char *buffer, char *name, const char *taken, int count, int counted)
 +{
++    short last_hours = GM_LastSaveHours, last_seconds = GM_LastSaveSeconds;
 +    int   area = Vita_GameSaveArea();
 +    int   code = area ? area : 1;
 +    int   hours, minutes, level, idx, flags1, flags2, i, file, used;
@@ -972,8 +1250,7 @@ index aa57dacd84d6308415ead80cc401ce34bae05c63..3b70b0d6c60ae0a59dd7fdd2da22031a
 +    play_time[8] = 0x82;
 +    play_time[9] = (minutes % 10) + 0x4f;
 +    play_time[10] = '\0';
-+    VitaFullWidth(place, sizeof(place),
-+                  vita_area_names[area < 1 ? 0 : area > VITA_AREA_COUNT ? VITA_AREA_COUNT - 1 : area - 1]);
++    VitaFullWidth(place, sizeof(place), Vita_GameSavePlace());
 +    snprintf(buffer + 4, 64, "%s%s%s%s%s%s", "\x82\x6C\x82\x66\x82\x72\x81\xE7",
 +             diff_names_8009EC1C[GM_GameLevel + 1], "\x81\x40", play_time, "\x81\x40", place);
 +
@@ -1016,12 +1293,26 @@ index aa57dacd84d6308415ead80cc401ce34bae05c63..3b70b0d6c60ae0a59dd7fdd2da22031a
 +        }
 +    }
 +
++    if (!counted)
++    {
++        GM_SaveCount--; /* writeGameData counts it again */
++    }
 +    writeGameData(buffer + 256);
++    if (!counted)
++    {
++        GM_LastSaveHours = last_hours;
++        GM_LastSaveSeconds = last_seconds;
++        GCL_SaveLinkVar(&GM_LastSaveHours);
++        GCL_SaveLinkVar(&GM_LastSaveSeconds);
++    }
 +    // SAVE_FILE: the size, the checksum, 24 bytes, then the stage name
 +    if (strncmp(buffer + 256 + 32, GM_GetArea(0), 16) != 0)
 +    {
-+        GM_SaveCount--;
-+        GCL_SaveLinkVar(&GM_SaveCount);
++        if (counted)
++        {
++            GM_SaveCount--;
++            GCL_SaveLinkVar(&GM_SaveCount);
++        }
 +        return 0;
 +    }
 +    return 1;
@@ -1041,7 +1332,7 @@ index 933e3d014d04d9bee4000706b4f3aae7160e262f..a87dead10700b7d5f8eb0aaf848da5ff
      return (GM_DisableItem & bit) != 0;
  }
 diff --git a/source/menu/menuman.c b/source/menu/menuman.c
-index 781ee2d0ec81b2a91add5794b3c6821398889e89..f2a27b5469ee0b221926175c8f9eb45c738280a6 100644
+index 781ee2d0ec81b2a91add5794b3c6821398889e89..ad50a2ebdcbf3cb850cab3385adeac6c83bc8e74 100644
 --- a/source/menu/menuman.c
 +++ b/source/menu/menuman.c
 @@ -12,6 +12,7 @@
@@ -1052,22 +1343,46 @@ index 781ee2d0ec81b2a91add5794b3c6821398889e89..f2a27b5469ee0b221926175c8f9eb45c
  #endif
  #ifdef MGS_GODOT_SCENE
  #include "mgs_godot_bars.h"
-@@ -83,6 +84,14 @@ static void Act(MenuWork *work)
+@@ -27,7 +28,17 @@ void MENU_InventoryActionsBegin(void);
+ void MENU_InventoryActionsEnd(void);
+ #endif
+ 
+-static u_char SECTION(".bss") PrimBuffer[2][8192];
++#ifdef __vita__
++/* PS Vita: room for the automatic save's question (vita/src/vita_pause.c)
++   over the game's busiest menus: the title screen's load list and the
++   question passed 8 KiB, and the list's own primitives, allocated without a
++   check, then overwrote Work, which follows (its modules' pointers) */
++#define MENU_PRIM_SIZE 0x8000
++#else
++#define MENU_PRIM_SIZE 0x2000
++#endif
++
++static u_char SECTION(".bss") PrimBuffer[2][MENU_PRIM_SIZE];
+ 
+ MenuWork SECTION(".bss") Work;
+ 
+@@ -83,6 +94,19 @@ static void Act(MenuWork *work)
  
      pOtStart = (&menu_prim)->ot;
      work->field_24_pInput = &GM_CurrentPadData[2];
 +#ifdef __vita__
 +    {
 +        /* the Vita settings and actions under PAUSE (vita/src/vita_pause.c):
-+           added before the pause screen's dimming, so drawn over it */
-+        void Vita_PauseFrame(int paused);
-+        Vita_PauseFrame((GV_PauseLevel & GV_PAUSE_PAUSE) != 0);
++           added before the pause screen's dimming, so drawn over it. Out of
++           the pause, the automatic save's question answers to the game's own
++           presses, those the game's menus see in this frame: a press read
++           from the Vita's pad can reach the game a frame later, after the
++           question that took it has closed */
++        void Vita_PauseFrame(int paused, unsigned int game_press);
++        Vita_PauseFrame((GV_PauseLevel & GV_PAUSE_PAUSE) != 0,
++                        GM_CurrentPadData ? GM_CurrentPadData[2].press : 0);
 +    }
 +#endif
      menu_jimaku_act(work, pOtStart);
  #ifdef MGS_GODOT_SCENE
      MENU_InventoryActionsUpdate(work, 1);
-@@ -98,7 +107,34 @@ static void Act(MenuWork *work)
+@@ -98,7 +122,34 @@ static void Act(MenuWork *work)
              {
                  if ((field_28_flags & idx_as_flag) != 0)
                  {
@@ -1102,6 +1417,64 @@ index 781ee2d0ec81b2a91add5794b3c6821398889e89..f2a27b5469ee0b221926175c8f9eb45c
                  }
                  idx_as_flag *= 2;
              }
+@@ -234,7 +285,7 @@ void MENU_ResetSystem(void)
+     MENU_PrimUse = menu_prim.next - menu_prim.buf[1 - GV_Clock];
+ 
+     menu_prim.next = menu_prim.buf[GV_Clock];
+-    menu_prim.end = menu_prim.next + 0x2000;
++    menu_prim.end = menu_prim.next + MENU_PRIM_SIZE;
+     menu_prim.ot = DG_ChanlOTag(1);
+     MENU_ResetText();
+ }
+@@ -268,6 +319,48 @@ void MENU_Color(int r, int g, int b)
+     config->color = color | code;
+ }
+ 
++#ifdef __vita__
++/* the pause menu's markers (vita/src/vita_pause.c): a flat triangle among the
++   menu's text, which has no such glyph */
++void menu_draw_triangle(MenuPrim *pGlue, Menu_Triangle *pTriangle); /* radio.c */
++
++void MENU_Triangle(int x0, int y0, int x1, int y1, int x2, int y2, int r, int g, int b)
++{
++    Menu_Triangle triangle;
++
++    if (!menu_prim.next || menu_prim.end - menu_prim.next < (int)sizeof(POLY_F3))
++    {
++        return;
++    }
++    triangle.field_0_x0 = x0;
++    triangle.field_2_y0 = y0;
++    triangle.field_4_x1 = x1;
++    triangle.field_6_y1 = y1;
++    triangle.field_8_x2 = x2;
++    triangle.field_A_y2 = y2;
++    triangle.field_C_rgb = (r & 0xFF) | ((g & 0xFF) << 8) | ((b & 0xFF) << 16);
++    menu_draw_triangle(&menu_prim, &triangle);
++}
++
++/* the automatic save's question over the game's menus (vita/src/vita_pause.c):
++   an opaque rectangle, added after the text it holds so drawn before it */
++void MENU_Box(int x, int y, int w, int h, int r, int g, int b)
++{
++    TILE *tile;
++
++    if (!menu_prim.next || menu_prim.end - menu_prim.next < (int)sizeof(TILE))
++    {
++        return;
++    }
++    _NEW_PRIM(tile, (&menu_prim));
++    setTile(tile);
++    setRGB0(tile, r, g, b);
++    setXY0(tile, x, y);
++    setWH(tile, w, h);
++    addPrim(menu_prim.ot, tile);
++}
++#endif
++
+ void MENU_ResetText(void)
+ {
+     TextConfig *config = &gMenuTextConfig_8009E2E4;
 diff --git a/source/menu/radar.c b/source/menu/radar.c
 index b6f487667d1008cf9a904d720123dab4de52a39e..e77f6d4550fe3eeca751f20833fbf9be1a4763ae 100644
 --- a/source/menu/radar.c
@@ -1201,6 +1574,82 @@ index 945c1c7b4b123abd260c74b701539a9796845a0f..a7aacc49c07ccc65b49b7ab740dc79ed
  }
  
  // Also see dword_8009E3E4, dword_8009E444.
+diff --git a/source/onoda/open/open.c b/source/onoda/open/open.c
+index dde5679b54d20880384dacb41446472c67fcc8cc..022814a1d7cfc3cbc2c0764c9d08a8ff619d6c01 100644
+--- a/source/onoda/open/open.c
++++ b/source/onoda/open/open.c
+@@ -219,6 +219,18 @@ extern int fonttext_kill_name;
+ 
+ extern void *NewMetalGearLogo(int *exit);
+ 
++#ifdef __vita__
++/* PS Vita: NEW GAME asks first when the automatic save holds progress no
++   other save has (vita/src/vita_autosave.c, the question vita_pause.c draws,
++   answered 0 go on, 1 go on with the feature off, 2 cancel) */
++int  Vita_AutosaveAskNewGame(int level);
++int  Vita_AskResult(void);
++void Vita_AutosaveTurnOff(void);
++
++static int vita_title_asking;    /* the question open over the difficulties */
++static int vita_title_confirmed; /* answered: the new game starts */
++#endif
++
+ #ifdef MGS_GODOT_SCENE
+ #include "open_ui.h"
+ #endif
+@@ -1776,6 +1788,30 @@ void title_open_800C628C(Work *work)
+             break;
+ 
+         case 21:
++#ifdef __vita__
++            if (vita_title_asking)
++            {
++                /* the list stands still and no demo starts meanwhile */
++                int answer = Vita_AskResult();
++
++                work->fB00 = 0;
++                if (answer < 0)
++                {
++                    break;
++                }
++                vita_title_asking = 0;
++                if (answer == 2)
++                {
++                    break; /* cancelled: the difficulties again */
++                }
++                if (answer == 1)
++                {
++                    Vita_AutosaveTurnOff();
++                }
++                press = 0;
++                vita_title_confirmed = 1;
++            }
++#endif
+             if (press & PAD_UP)
+             {
+                 if (work->f24E4 == -1)
+@@ -1798,8 +1834,21 @@ void title_open_800C628C(Work *work)
+                 work->f24E4 = work->f24E4 + 1;
+                 GM_SeSet2(0, 63, SE_MENU_CURSOR);
+             }
++#ifdef __vita__
++            else if (vita_title_confirmed || command == TITLE_COMMAND_CONFIRM || (press & PAD_CIRCLE))
++#else
+             else if (command == TITLE_COMMAND_CONFIRM || (press & PAD_CIRCLE))
++#endif
+             {
++#ifdef __vita__
++                if (!vita_title_confirmed && Vita_AutosaveAskNewGame(work->f24E4))
++                {
++                    GM_SeSet2(0, 63, SE_MENU_SELECT);
++                    vita_title_asking = 1;
++                    break;
++                }
++                vita_title_confirmed = 0;
++#endif
+                 GM_GameLevel = work->f24E4;
+                 printf("\n Game Level = %d\n\n", GM_GameLevel);
+                 if (work->f24E4 == 2 || work->f24E4 == 3)
 diff --git a/source/overlays/s14e/animal/zako14/override.c b/source/overlays/s14e/animal/zako14/override.c
 index 84f10ddaf72427b818a9abfd6757460f1c66fe04..e92ff74b22a2e5dd3297067357e915bea423b8bd 100644
 --- a/source/overlays/s14e/animal/zako14/override.c
