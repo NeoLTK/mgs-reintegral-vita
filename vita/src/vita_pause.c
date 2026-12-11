@@ -31,13 +31,18 @@
  * wait for the answer. There the game's keys answer (Circle, Cross
  * cancels), here the pause menu's (Cross or Circle, Triangle cancels). A
  * notice (Vita_Notice) says why the Codec cannot save over the automatic
- * save. Every frame out of the pause screen also runs the automatic save
- * (Vita_AutosaveFrame). */
+ * save. Without the disc a disc-change screen asks for, or with an image of
+ * it that cannot be used, a message says what to copy where: over the
+ * original screen, which waits for a drive the Vita cannot open
+ * (src/mgs_disc.c), and on the title screen when Continue's save needs Disc
+ * 2 (vita_main.c). Every frame out of the pause screen also runs the
+ * automatic save (Vita_AutosaveFrame). */
 
 #include <psp2/ctrl.h>
 #include <psp2/kernel/processmgr.h>
 #include <stdio.h>
 #include <string.h>
+#include "mgs_disc.h"
 #include "vita_port.h"
 
 extern int vita_camera_view, vita_camera_follow, vita_camera_speed, vita_camera_height;
@@ -297,6 +302,62 @@ void Vita_Notice(const char* title, const char* text) {
     notice_title = title;
     notice_text = text;
     notice_frames = NOTICE_FRAMES;
+}
+
+/* ===== a disc missing or unreadable ===== */
+
+#define DISC_TOP 22 /* above the logo of the disc-change and title screens */
+#define DISC_NOTICE_FRAMES 450 /* game frames (30 a second): 15 s */
+static int disc_notice_armed, disc_notice_frames;
+
+void Vita_NoticeDiscTwo(void) {
+    disc_notice_armed = 1; /* before the game starts: shown on its first frames */
+}
+
+static void DrawDisc(const char* title, const char* const lines[3]) {
+    int w = TextWidth(title), y = DISC_TOP, i;
+    Print(160 - w / 2, y, AUTO_R, AUTO_G, AUTO_B, title);
+    for (i = 0; i < 3; ++i) {
+        int line = TextWidth(lines[i]);
+        Print(160 - line / 2, y + 16 + 12 * i, 200, 200, 200, lines[i]);
+        if (line > w) {
+            w = line;
+        }
+    }
+    w += 28;
+    Box(160 - w / 2, y - 10, w, 64);
+}
+
+/* at a disc-change screen for as long as it waits (the player closes the
+ * game from the LiveArea); on the title screen for a while or until a key */
+static void DiscFrame(unsigned int game_press) {
+    static const char* const resume[3] = {"COPY DISC2.CUE AND DISC2.BIN", "TO UX0:DATA/MGS",
+                                          "AND CHOOSE CONTINUE AGAIN"};
+    static char title[32], files[40];
+    const char* lines[3];
+    int disc = 0, problem = MgsDiscProblem(&disc);
+    if (problem) {
+        int missing = problem == MGS_DISC_MISSING;
+        snprintf(title, sizeof(title), missing ? "DISC %d NOT FOUND" : "DISC %d COULD NOT BE READ", disc);
+        snprintf(files, sizeof(files), "%s DISC%d.CUE AND DISC%d.BIN", missing ? "COPY" : "CHECK", disc, disc);
+        lines[0] = files;
+        lines[1] = missing ? "TO UX0:DATA/MGS" : "IN UX0:DATA/MGS";
+        lines[2] = "AND START THE GAME AGAIN";
+        DrawDisc(title, lines);
+        return;
+    }
+    if (disc_notice_armed) {
+        disc_notice_armed = 0;
+        disc_notice_frames = DISC_NOTICE_FRAMES;
+    }
+    if (disc_notice_frames > 0) {
+        if (GameKeys(game_press)) {
+            disc_notice_frames = 0;
+            return;
+        }
+        --disc_notice_frames;
+        DrawDisc("THE LAST SAVE NEEDS DISC 2", resume);
+    }
 }
 
 static void AskDone(int answer) {
@@ -713,6 +774,7 @@ void Vita_PauseFrame(int paused, unsigned int game_press) {
                 DrawNotice();
             }
         }
+        DiscFrame(game_press);
         Vita_AutosaveFrame();
         return;
     }

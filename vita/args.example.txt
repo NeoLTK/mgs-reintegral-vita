@@ -41,6 +41,8 @@
 #                          last save used, from lastsave.txt)
 # --vita-test-livearea     for tests: with --vita-card-root, the LiveArea's Continue item
 #                          still follows the test card (shown only with a save on it)
+# --vita-test-no-disc-two  for tests: as if ux0:data/mgs/disc2.cue were missing (the
+#                          disc-change screen and Continue then say what to copy)
 # --vita-selftest          self-test of the Vita layer, without the discs
 # --stage s00a             start directly at a stage (s00a: the dock)
 # --fast-loading 1         faster loading

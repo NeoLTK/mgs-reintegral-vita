@@ -106,5 +106,7 @@ void Vita_AskOpen(int kind, const VitaCardSave* autosave, const VitaCardSave* ot
 int Vita_AskResult(void); /* -1 while open, then its answer (VITA_AUTOSAVE_KEEP_ON...) */
 void Vita_AskClose(void);
 void Vita_Notice(const char* title, const char* text);
+/* Continue's save needs Disc 2, which is not there: said on the title screen */
+void Vita_NoticeDiscTwo(void);
 
 #endif

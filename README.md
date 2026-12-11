@@ -20,6 +20,8 @@ kept in [README.upstream.md](README.upstream.md).
 - 60 frames per second in most scenes; the PS1 GPU queue on its own core
 - Sound through sceAudioOut, reverb and final mixing on another core
 - Memory card saves in `ux0:data/mgs`
+- Both discs: the port changes the disc by itself when the game asks for the
+  other one
 - L2/R2 on the front touch screen, or on the rear touchpad
 - An options menu started from the LiveArea
 - An experimental third-person camera
@@ -30,15 +32,17 @@ kept in [README.upstream.md](README.upstream.md).
   Homebrew** turned on in HENkaku's settings
 - `libshacccg.suprx` in `ur0:data/` (extracted with ShaRKF00D): the shaders are
   compiled on the console
-- Your own *Metal Gear Solid Integral* Disc 1 (`SLPM-86247`) as a single-track
-  MODE2/2352 BIN/CUE image. Disc 2 is not supported yet.
+- Your own *Metal Gear Solid Integral* Disc 1 (`SLPM-86247`) and Disc 2
+  (`SLPM-86248`), each as a single-track MODE2/2352 BIN/CUE image. Disc 2 is
+  needed from the end of Disc 1.
 
 ## Installing
 
 1. Install the VPK of the latest release (`mgs-integral-vita-<version>.vpk`)
    with VitaShell.
-2. Copy your disc image to `ux0:data/mgs/` as `disc1.bin` and `disc1.cue`. The
-   `.cue` file must contain exactly:
+2. Copy your disc images to `ux0:data/mgs/`: Disc 1 as `disc1.bin` and
+   `disc1.cue`, Disc 2 as `disc2.bin` and `disc2.cue`. Each `.cue` file must
+   contain exactly (with `disc2.bin` in Disc 2's):
 
    ```
    FILE "disc1.bin" BINARY
@@ -49,8 +53,15 @@ kept in [README.upstream.md](README.upstream.md).
    An `.ecm` image can be decoded first with `node vita/tools/unecm.mjs image.bin.ecm`.
 3. Start the game from its bubble.
 
+At the end of Disc 1, the game shows its disc-change screen: the port puts
+Disc 2 in by itself, then press Start. The same happens when a save of the
+other disc is loaded, or when NEW GAME needs Disc 1 again. Continue on a Disc 2
+save starts on Disc 2 directly. Without `disc2.bin` and `disc2.cue`, the
+disc-change screen stays and says what to copy: copy them, then start the game
+again from your last save.
+
 The LiveArea shows the version installed, left of the gate. To update, install
-the VPK of a newer release over it: the disc image, the saves and the options
+the VPK of a newer release over it: the disc images, the saves and the options
 in `ux0:data/mgs/` stay.
 
 ## Options
@@ -199,7 +210,6 @@ The PlayStation layout on the Vita's buttons, L1/R1 on the shoulder buttons.
 
 - Thin lines in some cutscenes (the elevator ride at the start of the
   heliport).
-- Disc 2 has not been tested.
 
 ## Building from source
 

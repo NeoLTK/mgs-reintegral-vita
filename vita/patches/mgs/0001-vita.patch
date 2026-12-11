@@ -1806,11 +1806,91 @@ index 945c1c7b4b123abd260c74b701539a9796845a0f..a7aacc49c07ccc65b49b7ab740dc79ed
  }
  
  // Also see dword_8009E3E4, dword_8009E444.
+diff --git a/source/onoda/abst/ab_ch.c b/source/onoda/abst/ab_ch.c
+index 131ae179491961609eddb83c479352e5a714f02e..fcff0acf0329e616d79d0bd10a2a09a72d02b513 100644
+--- a/source/onoda/abst/ab_ch.c
++++ b/source/onoda/abst/ab_ch.c
+@@ -6,6 +6,10 @@
+ #include <libcd.h>
+ #include <stdio.h>
+ 
++#ifdef MGS_NATIVE
++#include "mgs_disc.h"
++#endif
++
+ // FIXME: it's the same struct (but different data) as in change.c (in change overlay)
+ typedef struct _Unknown2
+ {
+@@ -360,6 +364,10 @@ static void func_800C71D0(Work *work)
+         break;
+ 
+     case 2:
++#ifdef MGS_NATIVE
++        /* the disc of the save being loaded */
++        MgsDiscChangeOpenFor( work->disc_no );
++#endif
+         param[ 0 ] = 0;
+         CdControlB( CdlNop, param, result );
+ 
+@@ -375,6 +383,9 @@ static void func_800C71D0(Work *work)
+         break;
+ 
+     case 3:
++#ifdef MGS_NATIVE
++        MgsDiscChangeClose();
++#endif
+         param[ 0 ] = 0;
+         CdControlB( CdlNop, param, result );
+ 
+diff --git a/source/onoda/demosel/demosel.c b/source/onoda/demosel/demosel.c
+index 7689ecdc189adbe03572f8d5a9377024f107f63b..7e675800e16a76e24ca656276061a0175be65f9b 100644
+--- a/source/onoda/demosel/demosel.c
++++ b/source/onoda/demosel/demosel.c
+@@ -17,6 +17,10 @@
+ 
+ #include "../change/met_logo.h" // for NewMetalGearLogo
+ 
++#ifdef MGS_NATIVE
++#include "mgs_disc.h"
++#endif
++
+ extern int FS_DiskNum;
+ 
+ /*---------------------------------------------------------------------------*/
+@@ -382,6 +386,10 @@ static void demosel_800C3C74(Work *work)
+         break;
+ 
+     case 2:
++#ifdef MGS_NATIVE
++        /* Disc 1 again (the game moved to Disc 2) */
++        MgsDiscChangeOpenFor(1);
++#endif
+         param[0] = 0;
+         CdControlB(CdlNop, param, result);
+ 
+@@ -397,6 +405,9 @@ static void demosel_800C3C74(Work *work)
+         break;
+ 
+     case 3:
++#ifdef MGS_NATIVE
++        MgsDiscChangeClose();
++#endif
+         param[0] = 0;
+         CdControlB(CdlNop, param, result);
+ 
 diff --git a/source/onoda/open/open.c b/source/onoda/open/open.c
-index dde5679b54d20880384dacb41446472c67fcc8cc..022814a1d7cfc3cbc2c0764c9d08a8ff619d6c01 100644
+index dde5679b54d20880384dacb41446472c67fcc8cc..d39425be6f15fd1e44962e2fdf142bc73dbba685 100644
 --- a/source/onoda/open/open.c
 +++ b/source/onoda/open/open.c
-@@ -219,6 +219,18 @@ extern int fonttext_kill_name;
+@@ -17,6 +17,7 @@
+ #include "menu/menuman.h"
+ #ifdef MGS_NATIVE
+ #include "mgs_cadence.h"
++#include "mgs_disc.h"
+ #endif
+ #ifdef MGS_GODOT_SCENE
+ #include "mgs_godot_title.h"
+@@ -219,6 +220,18 @@ extern int fonttext_kill_name;
  
  extern void *NewMetalGearLogo(int *exit);
  
@@ -1829,7 +1909,7 @@ index dde5679b54d20880384dacb41446472c67fcc8cc..022814a1d7cfc3cbc2c0764c9d08a8ff
  #ifdef MGS_GODOT_SCENE
  #include "open_ui.h"
  #endif
-@@ -1776,6 +1788,30 @@ void title_open_800C628C(Work *work)
+@@ -1776,6 +1789,30 @@ void title_open_800C628C(Work *work)
              break;
  
          case 21:
@@ -1860,7 +1940,7 @@ index dde5679b54d20880384dacb41446472c67fcc8cc..022814a1d7cfc3cbc2c0764c9d08a8ff
              if (press & PAD_UP)
              {
                  if (work->f24E4 == -1)
-@@ -1798,8 +1834,21 @@ void title_open_800C628C(Work *work)
+@@ -1798,8 +1835,21 @@ void title_open_800C628C(Work *work)
                  work->f24E4 = work->f24E4 + 1;
                  GM_SeSet2(0, 63, SE_MENU_CURSOR);
              }
@@ -1882,6 +1962,27 @@ index dde5679b54d20880384dacb41446472c67fcc8cc..022814a1d7cfc3cbc2c0764c9d08a8ff
                  GM_GameLevel = work->f24E4;
                  printf("\n Game Level = %d\n\n", GM_GameLevel);
                  if (work->f24E4 == 2 || work->f24E4 == 3)
+@@ -7984,6 +8034,10 @@ void title_open_800D2460(Work *work)
+         }
+         break;
+     case 2:
++#ifdef MGS_NATIVE
++        /* Disc 1 again (the game moved to Disc 2) */
++        MgsDiscChangeOpenFor(1);
++#endif
+         param[0] = 0;
+         CdControlB(CdlNop, param, result);
+ 
+@@ -7998,6 +8052,9 @@ void title_open_800D2460(Work *work)
+         }
+         break;
+     case 3:
++#ifdef MGS_NATIVE
++        MgsDiscChangeClose();
++#endif
+         param[0] = 0;
+         CdControlB(CdlNop, param, result);
+ 
 diff --git a/source/overlays/s14e/animal/zako14/override.c b/source/overlays/s14e/animal/zako14/override.c
 index 84f10ddaf72427b818a9abfd6757460f1c66fe04..e92ff74b22a2e5dd3297067357e915bea423b8bd 100644
 --- a/source/overlays/s14e/animal/zako14/override.c

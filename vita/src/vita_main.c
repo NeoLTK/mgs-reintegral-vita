@@ -156,6 +156,7 @@ static void AddContinue(void) {
     if (disc == 2 && !HasArg("--disc-two")) {
         printf("[vita] continue: the last save needs Disc 2, the game starts as usual\n");
         Vita_CardCancelContinue();
+        Vita_NoticeDiscTwo();
         return;
     }
     RemoveArg("--stage");
@@ -178,7 +179,11 @@ static void BuildArguments(int continuing) {
         AddArg("--disc");
         AddArg(VITA_DATA_DIR "/disc1.cue");
     }
-    if (!HasArg("--disc-two") && FileExists(VITA_DATA_DIR "/disc2.cue")) {
+    /* both files, or Continue on a Disc 2 save could not even start (the
+     * title screen then says what is missing); --vita-test-no-disc-two: as
+     * without Disc 2 (tests of its messages) */
+    if (!HasArg("--disc-two") && !HasArg("--vita-test-no-disc-two") &&
+        FileExists(VITA_DATA_DIR "/disc2.cue") && FileExists(VITA_DATA_DIR "/disc2.bin")) {
         AddArg("--disc-two");
         AddArg(VITA_DATA_DIR "/disc2.cue");
     }
