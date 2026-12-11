@@ -94,10 +94,8 @@ The PlayStation layout on the Vita's buttons, L1/R1 on the shoulder buttons.
 
 ## Known issues
 
-- Codec screens: the frequency digits can flicker and stray text fragments can
-  appear; the save screen shows the same glitches.
-- Thin horizontal or vertical lines in some cutscenes (the intro demo, the
-  elevator ride at the start of the heliport).
+- Thin lines in some cutscenes (the elevator ride at the start of the
+  heliport), not checked again since the fix of the screen copies.
 - Disc 2 has not been tested.
 
 ## Building from source

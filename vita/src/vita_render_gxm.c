@@ -381,6 +381,26 @@ static int16_t solid_x0[VRAM_H], solid_x1[VRAM_H];
 static int solid_y0 = 0, solid_y1 = VRAM_H - 1;
 static bool marking_fb_polygon; /* the primitive being marked is such a polygon */
 static int fb_polygon_feedback = 1;
+/* what the current fb scene's primitives sampled straight from fb (VIEW_FB),
+ * per VRAM row (x extent, inclusive). GXM renders a scene tile by tile, in no
+ * set order and on four cores: the tile of a later primitive of the same
+ * scene that draws over those texels can be stored to memory before an
+ * earlier primitive samples them (write after read). The memory card menus
+ * compose each row of their list in a strip at (0,200) of the frame buffer,
+ * copy it to the row's place with a polygon sampling it, clear the strip and
+ * compose the next row (menu/datasave.c): within one scene, a row showed
+ * parts of the next one, or of the "PRESS ..." line drawn over the strip
+ * last. Such a draw now ends the scene first. "warbreak 0|1|2": off; on for
+ * every draw except those sampling fb themselves (the water ripple's sprites,
+ * the stealth camouflage's polygons, which sample just around what they draw:
+ * they keep their earlier behaviour); on for every draw. */
+static int16_t fbread_x0[VRAM_H], fbread_x1[VRAM_H];
+static int fbread_y0 = 0, fbread_y1 = VRAM_H - 1;
+static int war_mode = 1;
+/* the fb rectangle sampled by the primitive being drawn: recorded by
+ * MarkDrawn, once the primitive's scene has begun */
+static bool fbread_pending;
+static int fbread_px0, fbread_py0, fbread_px1, fbread_py1;
 
 static SceGxmTexture fb_point_texture; /* fb sampled texel for texel */
 
@@ -389,6 +409,7 @@ static struct {
     unsigned gpu_moves;
     unsigned load, load_px, store, store_px, move, move_px, clear, clear_px;
     unsigned finishes, resolves, resolved_tiles, draws, window_breaks, footprint_opaque;
+    unsigned war_breaks; /* scenes ended by a draw over texels sampled from fb */
 } stats;
 
 /* "trace N" debug command: logs the GPU commands of the next N frames */
@@ -996,6 +1017,12 @@ static void SceneReset(void) {
     }
     solid_y0 = VRAM_H;
     solid_y1 = -1;
+    for (int y = fbread_y0; y <= fbread_y1; ++y) {
+        fbread_x0[y] = INT16_MAX;
+        fbread_x1[y] = -1;
+    }
+    fbread_y0 = VRAM_H;
+    fbread_y1 = -1;
 }
 
 static void SceneMark(int x0, int y0, int x1, int y1) {
@@ -1048,6 +1075,38 @@ static bool SceneHitSolid(int x0, int y0, int x1, int y1) {
     y1 = SDL_min(y1, solid_y1);
     for (int y = y0; y <= y1; ++y) {
         if (solid_x1[y] >= x0 && solid_x0[y] <= x1) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* texels the current scene sampled from fb (see fbread_x0) */
+static void FbReadMark(int x0, int y0, int x1, int y1) {
+    x0 = CLAMP(x0, 0, VRAM_W - 1);
+    x1 = CLAMP(x1, 0, VRAM_W - 1);
+    y0 = CLAMP(y0, 0, VRAM_H - 1);
+    y1 = CLAMP(y1, 0, VRAM_H - 1);
+    if (x1 < x0 || y1 < y0) {
+        return;
+    }
+    for (int y = y0; y <= y1; ++y) {
+        if (x0 < fbread_x0[y]) {
+            fbread_x0[y] = (int16_t)x0;
+        }
+        if (x1 > fbread_x1[y]) {
+            fbread_x1[y] = (int16_t)x1;
+        }
+    }
+    fbread_y0 = SDL_min(fbread_y0, y0);
+    fbread_y1 = SDL_max(fbread_y1, y1);
+}
+
+static bool FbReadHit(int x0, int y0, int x1, int y1) {
+    y0 = SDL_max(y0, fbread_y0);
+    y1 = SDL_min(y1, fbread_y1);
+    for (int y = y0; y <= y1; ++y) {
+        if (fbread_x1[y] >= x0 && fbread_x0[y] <= x1) {
             return true;
         }
     }
@@ -1726,17 +1785,51 @@ static void PrepareTextureRead(uint16_t tpage, uint16_t clut, int umin, int umax
     }
 }
 
-static void MarkDrawn(float fx0, float fy0, float fx1, float fy1) {
-    int x0 = SDL_max((int)floorf(fx0), area_start.x);
-    int y0 = SDL_max((int)floorf(fy0), area_start.y);
-    int x1 = SDL_min((int)ceilf(fx1), area_end.x);
-    int y1 = SDL_min((int)ceilf(fy1), area_end.y);
+/* the native rectangle (inclusive) a primitive with these bounds draws into */
+static void DrawnRect(float fx0, float fy0, float fx1, float fy1, int* x0, int* y0, int* x1,
+                      int* y1) {
+    *x0 = SDL_max((int)floorf(fx0), area_start.x);
+    *y0 = SDL_max((int)floorf(fy0), area_start.y);
+    *x1 = SDL_min((int)ceilf(fx1), area_end.x);
+    *y1 = SDL_min((int)ceilf(fy1), area_end.y);
     if (frame_transform_clip && !frame_transform_bypass) {
-        x0 = SDL_max((int)floorf(fx0), 0);
-        x1 = SDL_min((int)ceilf(fx1), VRAM_W - 1);
+        *x0 = SDL_max((int)floorf(fx0), 0);
+        *x1 = SDL_min((int)ceilf(fx1), VRAM_W - 1);
     }
+}
+
+/* before a draw into the native rectangle x0..x1, y0..y1 (inclusive) of fb:
+ * the scene ends if one of its primitives sampled those texels from fb (see
+ * fbread_x0). samples_fb: the draw samples fb itself. Call before UseState,
+ * like PrepareFastTexture. */
+static void BeforeFbWrite(int x0, int y0, int x1, int y1, bool samples_fb) {
+    if (!in_scene || !war_mode || (samples_fb && war_mode == 1) || x1 < x0 || y1 < y0) {
+        return;
+    }
+    if (FbReadHit(x0, y0, x1, y1)) {
+        if (Tracing()) {
+            TraceLine("[trace] draw over texels sampled from fb: %d,%d-%d,%d\n", x0, y0, x1, y1);
+        }
+        EndScene();
+        stats.war_breaks++;
+    }
+}
+
+static void BeforeDraw(float fx0, float fy0, float fx1, float fy1, bool samples_fb) {
+    int x0, y0, x1, y1;
+    DrawnRect(fx0, fy0, fx1, fy1, &x0, &y0, &x1, &y1);
+    BeforeFbWrite(x0, y0, x1, y1, samples_fb);
+}
+
+static void MarkDrawn(float fx0, float fy0, float fx1, float fy1) {
+    int x0, y0, x1, y1;
+    DrawnRect(fx0, fy0, fx1, fy1, &x0, &y0, &x1, &y1);
     TilesMark(gpu_dirty, x0, y0, x1, y1);
     SceneMark(x0, y0, x1, y1);
+    if (fbread_pending) {
+        FbReadMark(fbread_px0, fbread_py0, fbread_px1, fbread_py1);
+        fbread_pending = false;
+    }
 }
 
 /* ----- fast path ----- */
@@ -1833,6 +1926,11 @@ static uint8_t PrepareFastTexture(uint16_t tpage, uint16_t clut, int umin, int u
             stats.fb_reads++;
             frame_fb_reads++;
             fp_pending = false;
+            fbread_pending = true;
+            fbread_px0 = x0;
+            fbread_py0 = y0;
+            fbread_px1 = x1;
+            fbread_py1 = y1;
             return VIEW_FB;
         }
     }
@@ -2112,6 +2210,7 @@ static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, boo
         } else if (DitherAllowed()) {
             flags |= F_DITHER;
         }
+        BeforeDraw(fx0, fy0, fx1, fy1, false);
         UseSlowState();
         out = Reserve(count == 4 ? 6 : 3);
         PutVertex(&out[0], &v[0], offset, flags, clut);
@@ -2133,6 +2232,7 @@ static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, boo
         DrawState s = FastState(textured, semi, textured ? tpage : cur_tpage, view, palette);
         marking_fb_polygon = view == VIEW_FB && fb_polygon_feedback;
         TexMap m = MakeTexMap(textured, tpage);
+        BeforeDraw(fx0, fy0, fx1, fy1, view == VIEW_FB);
         ClipVertex c[4];
         for (int i = 0; i < count; ++i) {
             c[i].x = v[i].x + offset;
@@ -2161,6 +2261,8 @@ static void EmitLine(PrimVertex a, PrimVertex b, bool semi) {
     if (abs(b.raw_x - a.raw_x) >= 1024 || abs(b.raw_y - a.raw_y) >= 512) {
         return;
     }
+    BeforeDraw(SDL_min(a.x, b.x) - 1, SDL_min(a.y, b.y) - 1, SDL_max(a.x, b.x) + 1,
+               SDL_max(a.y, b.y) + 1, false);
     s = FastState(false, semi, cur_tpage, VIEW_NONE, NULL);
     UseState(&s);
     if (dx == 0 && dy == 0) {
@@ -2371,6 +2473,7 @@ static int DrawPrimitive(u_long* words, int max_len) {
                                     : VIEW_NONE;
             DrawState s = FastState(textured, semi, cur_tpage, view, palette);
             TexMap m = MakeTexMap(textured, cur_tpage);
+            BeforeDraw(origin.x, origin.y, origin.x + width - 1, origin.y + h - 1, view == VIEW_FB);
             UseState(&s);
             EmitFastRect(origin.x, origin.y, origin.x + width, origin.y + h, (float)u, (float)v,
                          (float)(u + source_w), (float)(v + h), raw ? 128 : origin.r,
@@ -2378,6 +2481,7 @@ static int DrawPrimitive(u_long* words, int max_len) {
         } else {
             uint16_t flags = (cur_tpage & 0x1FF) | (semi ? F_SEMI : 0) | (raw ? F_RAW : 0);
             PrepareTextureRead(cur_tpage, clut, u, u + source_w - 1, v, v + h - 1, true);
+            BeforeDraw(origin.x, origin.y, origin.x + width - 1, origin.y + h - 1, false);
             EmitRectSlow(origin.x, origin.y, origin.x + width, origin.y + h, u, v,
                          (float)(u + source_w), (float)(v + h), origin.r, origin.g, origin.b,
                          flags, clut);
@@ -2521,6 +2625,7 @@ static void CopyToFb(int x, int y, int w, int h) {
         CopyToFb(cut, y, x + w - cut, h);
         return;
     }
+    BeforeFbWrite(x, y, x + w - 1, y + h - 1, false);
     UseState(&s);
     NeedRect((float)x, (float)y, (float)(x + w), (float)(y + h));
     EmitFastRect((float)x, (float)y, (float)(x + w), (float)(y + h), (float)x, (float)y,
@@ -2820,6 +2925,7 @@ static void XferClearImage(PS1_RECT* rect, u_char r, u_char g, u_char b) {
         }
     }
     RowsChanged(y, h);
+    BeforeFbWrite(x, y, x + w - 1, y + h - 1, false);
     UseState(&s);
     {
         /* fb gets the colour vram16 has, so a resolve finds the same word;
@@ -3607,7 +3713,10 @@ void Vita_RenderDebugProbe(const char* tag) {
  *                (X,Y): red written by the CPU, one green pixel drawn, the
  *                rest of its tile read back (red = reloaded, 0 = lost)
  *   breakevery N ends the fb scene every N primitive batches (0: off): every
- *                tile reload shows on screen */
+ *                tile reload shows on screen
+ *   warbreak 0|1|2  a draw over texels a primitive of the scene sampled from
+ *                fb ends the scene: never, unless it samples fb itself
+ *                (default), always (see fbread_x0) */
 static void CommandOnGpuThread(void* arg) { Vita_RenderCommand(arg); }
 
 void Vita_RenderCommand(const char* cmd) {
@@ -3798,6 +3907,10 @@ void Vita_RenderCommand(const char* cmd) {
     } else if (strncmp(cmd, "fbread", 6) == 0) {
         fb_reads_on = atoi(cmd + 6);
         printf("[gpu] fb reads %s\n", fb_reads_on ? "on" : "off");
+    } else if (strncmp(cmd, "warbreak", 8) == 0) {
+        war_mode = atoi(cmd + 8);
+        printf("[gpu] draws over texels sampled from fb end the scene: %s\n",
+               war_mode == 0 ? "never" : war_mode == 1 ? "unless they sample fb too" : "always");
     } else if (strncmp(cmd, "fbpoly", 6) == 0) {
         fb_polygon_feedback = atoi(cmd + 6);
         printf("[gpu] polygons sampling fb end the scene for %s\n",
@@ -3853,8 +3966,9 @@ void Vita_RenderStatsReport(unsigned frames) {
            stats.move_px / frames, stats.clear_px / frames, stats.finishes,
            stats.resolves, stats.resolved_tiles);
     printf("[gpu] scene extent: %u of %u fb scenes within 640x256, widest to x %d, lowest to y %d;"
-           " %u window breaks\n",
-           extent_inside, extent_scenes, extent_xmax, extent_ymax, stats.window_breaks);
+           " %u window breaks; %.2f breaks per frame for draws over texels sampled from fb\n",
+           extent_inside, extent_scenes, extent_xmax, extent_ymax, stats.window_breaks,
+           (double)stats.war_breaks / frames);
     printf("[gpu] texel footprints: %u opaque primitives per frame\n",
            stats.footprint_opaque / frames);
     extent_scenes = extent_inside = 0;
