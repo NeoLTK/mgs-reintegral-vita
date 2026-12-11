@@ -33,6 +33,7 @@ set(VITA_APP_NAME "Metal Gear Solid~RE:INTEGRAL") # '~': a line break (param.sfo
 set(VITA_TITLEID  "MGSV00001")
 set(VITA_VERSION  "00.05")
 set(VITA_RELEASE  "0.5.0") # the release (tag vita-<this>), named in licenses/NOTICE.txt
+                           # and on the LiveArea (@VITA_RELEASE@ in template.xml)
 set(MGS_RELEASE_VERSION "0.3.1-vita" CACHE STRING "Release version")
 set(MGS_BUILD_COMMIT "ac80502" CACHE STRING "RE:INTEGRAL source commit")
 
@@ -293,13 +294,19 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/.local/sce_sys/livearea/contents/template.
     message(STATUS "LiveArea: vita/.local/sce_sys")
 endif()
 vita_create_self(eboot.bin mgs_vita UNSAFE)
-# every file of livearea/contents (a LiveArea of your own may add images)
+# every file of livearea/contents (a LiveArea of your own may add images);
+# in template.xml, @VITA_RELEASE@ becomes the release's number, so that the
+# LiveArea shows the version installed
 file(GLOB LIVEAREA_CONTENTS RELATIVE ${LIVEAREA}/livearea/contents
      CONFIGURE_DEPENDS ${LIVEAREA}/livearea/contents/*)
 set(LIVEAREA_FILES)
 foreach(name IN LISTS LIVEAREA_CONTENTS)
-    list(APPEND LIVEAREA_FILES FILE ${LIVEAREA}/livearea/contents/${name}
-         sce_sys/livearea/contents/${name})
+    set(source ${LIVEAREA}/livearea/contents/${name})
+    if(name STREQUAL "template.xml")
+        configure_file(${source} ${CMAKE_CURRENT_BINARY_DIR}/livearea/template.xml @ONLY)
+        set(source ${CMAKE_CURRENT_BINARY_DIR}/livearea/template.xml)
+    endif()
+    list(APPEND LIVEAREA_FILES FILE ${source} sce_sys/livearea/contents/${name})
 endforeach()
 # The notices of what the package contains, in licenses/ beside the
 # application (ux0:app/MGSV00001/licenses): NOTICE.txt says which license

@@ -189,14 +189,17 @@ static int ReadPack(LanguagePack *pack)
     rewind(pack->file);
     if (fread(header, 1, sizeof(header), pack->file) != sizeof(header) ||
         memcmp(header, "MGSLOC01", 8) || Read32(header + 8) != 1 ||
-        Read32(header + 12) < 1 || Read32(header + 12) > 2 ||
+        Read32(header + 12) < 1 || Read32(header + 12) > 3 ||
         !Read32(header + 16) || Read32(header + 16) > MAX_RECORDS ||
         Read32(header + 20) != (unsigned long)file_size || Read32(header + 28) ||
         !ReadIndex(pack, header))
         return 0;
     pack->language = Read32(header + 12);
+    /* 3, French: from the PC release, its accented letters written plain
+     * (vita/tools/language/assets.mjs), so no glyph of its own */
+    static const char *const names[] = {"English", "German", "French"};
     printf("[language] %s: %u records, %u speech/cinematic streams\n",
-           pack->language == 1 ? "English" : "German", pack->count, pack->streams);
+           names[pack->language - 1], pack->count, pack->streams);
     return 1;
 }
 
@@ -329,11 +332,54 @@ static int ValidStream(const LanguageRecord *record)
     return 0;
 }
 
+/* Integral's Codec wakes its dialogue script for the next line whenever a
+ * caption of the voice stream ends, so a donor that splits or joins the lines
+ * differently would run the faces ahead, or leave the script waiting. The
+ * importer then marks each caption with the number of Integral's lines it
+ * ends (0x4C41 in the high half of its flags, the count in the low byte;
+ * vita/tools/language/stream.mjs): the Codec wakes the script that many
+ * times, once each time it waits for a line. Unmarked captions keep the
+ * original behaviour. */
+#define CAPTION_LINES 0x4c410000u
+static unsigned caption_lines, codec_pending;
+static int caption_marked;
+
+void MgsLanguageCodecCaptionShown(const char *caption)
+{
+    caption_marked = 0;
+    if (!current_stream || !caption)
+        return;
+    uint32_t flags = Read32((const unsigned char *)caption - 4); /* the entry's flags precede its text */
+    if ((flags & 0xffff0000u) == CAPTION_LINES) {
+        caption_marked = 1;
+        caption_lines = flags & 0xff;
+    }
+}
+
+int MgsLanguageCodecCaptionEnded(void)
+{
+    if (!caption_marked)
+        return 0;
+    caption_marked = 0;
+    codec_pending += caption_lines;
+    return 1;
+}
+
+int MgsLanguageCodecAdvance(int script_waiting)
+{
+    if (!codec_pending || !script_waiting)
+        return 0;
+    --codec_pending;
+    return 1;
+}
+
 void MgsLanguageSelectStream(unsigned kind, unsigned disc, unsigned identity, unsigned sector)
 {
 #ifdef MGS_GODOT_SCENE
     MgsGodotCinematicSelect(kind, disc, identity);
 #endif
+    caption_marked = 0;
+    codec_pending = 0;
     MgsLanguageCloseStream();
     if (!voice_pack.file)
         return;

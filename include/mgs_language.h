@@ -14,5 +14,10 @@ void MgsLanguageSelectStream(unsigned kind, unsigned disc, unsigned identity, un
 int MgsLanguageStreamActive(void);
 void MgsLanguageReadSector(unsigned sector, void *output);
 void MgsLanguageCloseStream(void);
+/* Codec: a localized caption may end several lines of Integral's script, or
+ * none, when its donor splits or joins them differently */
+void MgsLanguageCodecCaptionShown(const char *caption);
+int MgsLanguageCodecCaptionEnded(void);
+int MgsLanguageCodecAdvance(int script_waiting);
 
 #endif

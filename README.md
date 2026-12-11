@@ -49,6 +49,10 @@ kept in [README.upstream.md](README.upstream.md).
    An `.ecm` image can be decoded first with `node vita/tools/unecm.mjs image.bin.ecm`.
 3. Start the game from its bubble.
 
+The LiveArea shows the version installed, left of the gate. To update, install
+the VPK of a newer release over it: the disc image, the saves and the options
+in `ux0:data/mgs/` stay.
+
 ## Options
 
 With the game closed, the **Options** item at the bottom of the LiveArea opens
@@ -62,6 +66,78 @@ save used, loaded or written (before any, the newest save on the card),
 without the title screen. It shows only when there is a save to continue: the
 game updates its LiveArea when it starts and after each save. The options
 menu has it too (Square).
+
+## Languages
+
+Integral's English option only changes the subtitles: the item and weapon
+descriptions, and some lines, stay in Japanese. A language pack (`.mgslang`)
+fixes them with the text of another release of the game, and can also bring
+that release's voices and cinematics. Integral stays the game: whatever cannot
+be matched stays as Integral has it.
+
+No game file comes with this project, packs included: you build a pack on a
+PC from your own discs, with the tools in `vita/tools`. **A pack holds data
+from your discs: keep it to yourself.**
+
+### What you can make
+
+| Goal | Discs you need | Options | Pack |
+| --- | --- | --- | --- |
+| English descriptions | US Disc 1 (`SLUS-00594`) | `--language en --descriptions-only` | about 7 KB |
+| Everything in English (descriptions and the lines Integral leaves in Japanese) | US Discs 1 and 2 (`SLUS-00594`, `SLUS-00776`), your Integral Discs 1 and 2 | `--language en --text-only` | about 40 KB |
+| German text, voices and cinematics | German Discs 1 and 2 (`SLES-01507`, `SLES-11507`), your Integral discs | `--language de` | about 700 MB |
+| French text, voices and cinematics | the two CDs of the French PC release (2000), your Integral discs, US Disc 1 | `--language fr --descriptions "US Disc 1.cue"` | about 700 MB |
+
+`--text-only` works for every language: the text over Integral's voices, in a
+pack of a few hundred KB at most.
+
+### Step by step
+
+1. **Get the tools.** Install [Node.js](https://nodejs.org) 22 or later on a
+   PC (Windows, macOS or Linux) and download this repository (`git clone`,
+   or *Code → Download ZIP* on GitHub). Nothing else is needed.
+2. **Make images of your discs**: BIN/CUE with one track, or ISO. Your
+   Integral Disc 1 can be the image you copied to the Vita.
+3. **Build the pack.** From the repository's folder, for instance:
+
+   ```
+   node vita/tools/import-language.mjs --language en --text-only --disc-one "US Disc 1.cue" --disc-two "US Disc 2.cue" --base-one "Integral Disc 1.cue" --base-two "Integral Disc 2.cue" --output english.mgslang
+   ```
+
+   ```
+   node vita/tools/import-language.mjs --language fr --disc-one "PC CD 1.iso" --disc-two "PC CD 2.iso" --base-one "Integral Disc 1.cue" --base-two "Integral Disc 2.cue" --descriptions "US Disc 1.cue" --output french.mgslang
+   ```
+
+   The tool checks each image (it says which disc it expects when one is
+   wrong), writes the pack, and next to it a receipt (`.json`) listing what
+   was matched. `--descriptions-only` needs only `--disc-one`.
+4. **Check it** (optional): `node vita/tools/import-language.mjs --check french.mgslang`
+   reads the pack as the game does.
+5. **Copy it** to `ux0:data/mgs/` on the Vita (VitaShell, over USB or FTP).
+6. **Turn it on**: add these lines to `ux0:data/mgs/args.txt` (the options
+   menu keeps them):
+
+   ```
+   --text-pack ux0:data/mgs/french.mgslang
+   --voice-pack ux0:data/mgs/french.mgslang
+   ```
+
+   `--text-pack` alone brings the text over Integral's voices. Remove the
+   lines to come back to Integral as it is.
+
+### Notes
+
+- Only the PC release's text could be read, not its item descriptions (its
+  executable is protected): `--descriptions` takes them from the Disc 1 of a
+  PlayStation release.
+- The French PC release's accented letters are written plain, the game's font
+  having none, and its subtitles are laid out again for Integral's Codec,
+  whose line breaks differ.
+- What only Integral has (the help under the difficulty choice, for one)
+  stays in Japanese: no other release translates it.
+- The tool is a port of RE:INTEGRAL's importer (`tools/import_language.py`);
+  its `en` pack is the same byte for byte. `fr` packs regroup some Codec
+  subtitles in a way only this port's build follows.
 
 ## Controls
 
@@ -151,6 +227,7 @@ The LiveArea comes from `vita/sce_sys`, made from the RE:INTEGRAL logo by
 put `icon0.png` (128×128) and `livearea/contents/` (`bg.png` 840×500,
 `startup.png` 280×158, `template.xml`) in `vita/.local/sce_sys`, which git
 ignores, then build with `--clean` (the choice is made when CMake configures).
+In `template.xml`, `@VITA_RELEASE@` becomes the release's number.
 
 ### Changing the game or PsyZ
 

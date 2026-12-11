@@ -4,7 +4,8 @@
 // and the bubble its [∫] emblem; all are the 8-bit indexed PNGs the LiveArea
 // expects. Also writes template.xml, with the Continue item (psla:-continue)
 // beside the gate and the Options item (psla:-options) at the bottom left, see
-// vita_menu.c.
+// vita_menu.c, and the version installed on the other side of the gate
+// (@VITA_RELEASE@, which the build replaces with the release's number).
 //   node vita/tools/make-livearea.mjs [out-dir] [preview.png]
 // out-dir defaults to vita/sce_sys; the preview shows the images where
 // the LiveArea's "a1" style puts them (geometry from Vita3K's renderer).
@@ -24,6 +25,7 @@ const hex = (v) => [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) /
 const WHITE = hex(0xffffff);
 const RED = 0xba0109; // the logo's red and dark grey
 const DARK = 0x1b2325;
+const GREY = 0x6e7578; // the version: a label, not an item
 const EDGE = hex(0xd9dcdd);
 
 class Canvas {
@@ -375,6 +377,14 @@ const TEMPLATE = `<?xml version="1.0" encoding="utf-8"?>
 		<startup-image>startup.png</startup-image>
 	</gate>
 
+	<frame id="frame1">
+		<liveitem>
+			<text valign="center" align="right" text-align="right" word-wrap="off" ellipsis="on">
+				<str size="20" color="${colour(GREY)}">v@VITA_RELEASE@</str>
+			</text>
+		</liveitem>
+	</frame>
+
 	<frame id="frame2">
 		<liveitem>
 			<target>psla:-continue</target>
@@ -411,8 +421,8 @@ for (const [path, data] of files) {
 
 if (previewPath) {
   // the LiveArea screen: background at (60, 44), gate at (340, 183); the
-  // icon, as the bubble's circle, in the free right margin; the two items'
-  // text roughly where the system writes it
+  // icon, as the bubble's circle, in the free right margin; the items' and
+  // the version's text roughly where the system writes it
   const pv = new Canvas(1100, 544, [0.1, 0.1, 0.11]);
   const paste = (src, ox, oy, round = false) => {
     for (let y = 0; y < src.h; y++) for (let x = 0; x < src.w; x++) {
@@ -425,6 +435,7 @@ if (previewPath) {
   paste(images.startup, 340, 183);
   paste(images.icon, 964, 44, true);
   rect(pv, 640, 250, 110, 22, hex(RED), 0.25); // where "Continue" is written
+  rect(pv, 258, 250, 62, 20, hex(GREY), 0.25); // the version, right-aligned before the gate
   rect(pv, 68, 516, 70, 18, hex(DARK), 0.2); // where "Options" is written
   rect(pv, 372, 301, 216, 28, [0.25, 0.45, 0.9], 0.35); // the system's start button
   writeFileSync(previewPath, truecolourPng(pv));

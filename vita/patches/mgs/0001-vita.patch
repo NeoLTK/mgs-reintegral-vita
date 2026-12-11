@@ -69,10 +69,38 @@ index c6f0101088ce4736e205292a0b12e44e13cc816d..30018472c9ff87a8cf334943093d62e9
      work->field_A44 = work->control.mov;
      work->field_A60 = work->control.mov;
 diff --git a/source/game/camera.c b/source/game/camera.c
-index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..0b9b5721d90a181f1d2c89a8bf63a716e4e661d8 100644
+index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..48a6df2411ed87be57bd1056bae7ab17e8044cdb 100644
 --- a/source/game/camera.c
 +++ b/source/game/camera.c
-@@ -921,6 +921,555 @@ void GM_PanCamera(SVECTOR *pan)
+@@ -18,6 +18,10 @@ STATIC int     SECTION(".sbss") dword_800ABA84; // UNUSED
+ STATIC SVECTOR SECTION(".sbss") svec_800ABA88;
+ STATIC int     SECTION(".sbss") dword_800ABA90;
+ STATIC int     SECTION(".sbss") dword_800ABA94;
++#ifdef __vita__
++/* PS Vita: the next blend starts from the view on screen (Vita_TpsHold) */
++static int tps_blend_from;
++#endif
+ 
+ int SECTION(".sbss") GM_CameraShakeOffset;
+ int SECTION(".sbss") GM_event_camera_flag;
+@@ -508,6 +512,16 @@ STATIC void camera_act_helper4_8002F78C(void)
+     {
+         MakeRotate(&GM_Camera.position, &GM_Camera.target, &GM_Camera.rotate, &GM_Camera.track);
+ 
++#ifdef __vita__
++        if (tps_blend_from)
++        {
++            /* the view on screen was the third-person one, not the stage's
++               camera that svec_800ABA88 follows: no jump by the target's
++               move since that camera, the view eases from where it is */
++            svec_800ABA88 = GM_Camera.position;
++            tps_blend_from = 0;
++        }
++#endif
+         GV_SubVec3(&GM_Camera.position, &svec_800ABA88, &vec);
+         GV_AddVec3(&vec, &gUnkCameraStruct2_800B7868.position, &gUnkCameraStruct2_800B7868.position);
+ 
+@@ -921,6 +935,667 @@ void GM_PanCamera(SVECTOR *pan)
      GV_AddVec3(&svec_800ABA88, pan, &svec_800ABA88);
  }
  
@@ -110,6 +138,10 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..0b9b5721d90a181f1d2c89a8bf63a716
 +extern int vita_camera_speed;  /* 1..4, 2 by default (--vita-camera-speed=N) */
 +extern int vita_camera_follow; /* 1..5 (--vita-camera-follow=N) */
 +extern int vita_camera_height; /* 0 head, 1 smooth, 2 steady (--vita-camera-height=N) */
++/* non-zero while a scene wants the game's own camera although Snake could
++   be followed: the elevator panel (game/evpanel.c), which hides him and puts
++   the camera in front of its buttons (Vita_TpsHold) */
++static int vita_tps_hold;
 +extern int vita_view_toggle;   /* double taps not handled yet (vita_input.c): */
 +extern int vita_follow_toggle; /* the centre's left half, its right half */
 +void Vita_RightStick(int *x, int *y); /* -128..127 each, 0 in the dead zone */
@@ -134,6 +166,62 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..0b9b5721d90a181f1d2c89a8bf63a716
 +#define TPS_LABEL_FRAMES 60   /* the name shown after a double tap: 2 s */
 +
 +static int     tps_active;
++/* the blends between the third-person view and the game's (the elevator
++   panel, Snake against a wall): from the view last shown, eased a quarter
++   of the way each frame towards the view due, as the game's own blends */
++static int     tps_blend_in;                 /* frames left towards the third-person view */
++static int     tps_blend_out;                /* frames left towards the game's */
++static SVECTOR tps_blend_eye, tps_blend_at;  /* where the blend is */
++static SVECTOR tps_shown_eye, tps_shown_at;  /* the view last shown (Act) */
++static int     tps_corner_wait;              /* frames the corner's view was waited for */
++static int     tps_corner_seen;              /* the corner's frame count, last frame */
++#define TPS_BLEND_FRAMES 30                  /* as long as the game's blends */
++#define TPS_CORNER_WAIT  15                  /* the corner's view comes after 10 */
++
++/* The view shown (gUnkCameraStruct2_800B7868) eased a step from tps_blend_eye
++   and tps_blend_at towards eye and at, its angles made of it: a blend of the
++   game's that starts meanwhile goes on from what is on screen, and the
++   sounds' panning (game/g_sound.c) follows the view shown */
++static void TpsBlendStep(SVECTOR *eye, SVECTOR *at)
++{
++    GV_NearExp4V(&tps_blend_eye.vx, &eye->vx, 3);
++    GV_NearExp4V(&tps_blend_at.vx, &at->vx, 3);
++    gUnkCameraStruct2_800B7868.position = tps_blend_eye;
++    gUnkCameraStruct2_800B7868.target = tps_blend_at;
++    MakeRotate(&gUnkCameraStruct2_800B7868.position, &gUnkCameraStruct2_800B7868.target,
++               &gUnkCameraStruct2_800B7868.rotate, &gUnkCameraStruct2_800B7868.track);
++}
++
++static void TpsBlendFromShown(int *frames)
++{
++    tps_blend_eye = tps_shown_eye;
++    tps_blend_at = tps_shown_at;
++    tps_blend_in = tps_blend_out = 0;
++    *frames = TPS_BLEND_FRAMES;
++}
++
++/* A scene that wants the game's camera although Snake could be followed
++   (the elevator panel, game/evpanel.c) holds the third-person view off; when
++   that view was on screen, the game's blend toward the scene's camera starts
++   from it. Released, the third-person view comes back the same way, eased
++   from the scene's view rather than through the stage's camera. */
++void Vita_TpsHold(int on)
++{
++    if (on && !vita_tps_hold && tps_active)
++    {
++        tps_blend_from = 1;
++    }
++    if (!on)
++    {
++        tps_blend_from = 0;
++        if (vita_tps_hold)
++        {
++            TpsBlendFromShown(&tps_blend_in);
++        }
++    }
++    vita_tps_hold = on;
++}
++
 +static int     tps_resume;   /* left for the wall-hugging view: come back as it was */
 +static int     tps_yaw;
 +static int     tps_pitch = TPS_PITCH;
@@ -375,7 +463,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..0b9b5721d90a181f1d2c89a8bf63a716
 +
 +static int TpsMode(void)
 +{
-+    if (!vita_camera_view || !GM_PlayerControl || !GM_PlayerControl->map ||
++    if (!vita_camera_view || !GM_PlayerControl || !GM_PlayerControl->map || vita_tps_hold ||
 +        GM_Camera.first_person != 0 || (GM_Camera.flag & 0x100) ||
 +        (GM_GameStatus & (STATE_DEMO | STATE_PADDEMO | STATE_PADRELEASE |
 +                          STATE_CUT_IN | STATE_GAME_OVER)) ||
@@ -477,8 +565,25 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..0b9b5721d90a181f1d2c89a8bf63a716
 +        TpsShowLabel();
 +    }
 +    mode = TpsMode();
++    /* Back against a wall at a corner, the game brings its corner view once
++       Snake has stayed there 10 frames (GM_CheckBehindCamera counts them),
++       eased from the view on screen: the third-person view stays until then,
++       the game's blend starts from it rather than from the stage's camera
++       shown meanwhile (two blends, the second from a wrong place) */
++    if (mode == TPS_WALL && tps_active && !(GM_GameStatus & STATE_BEHIND_CAMERA) &&
++        GM_800AB448 > 0 && GM_800AB448 != tps_corner_seen && tps_corner_wait < TPS_CORNER_WAIT)
++    {
++        tps_corner_wait++;
++        mode = TPS_ON;
++    }
++    else
++    {
++        tps_corner_wait = 0;
++    }
++    tps_corner_seen = GM_800AB448;
 +    if (mode != TPS_ON)
 +    {
++        tps_blend_in = 0; /* the stage's camera, or none to come back from */
 +        if (tps_active)
 +        {
 +            tps_active = 0;
@@ -489,6 +594,31 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..0b9b5721d90a181f1d2c89a8bf63a716
 +            {
 +                sub_8002ED68(0); /* the pad origin of the stage's camera */
 +            }
++            else if (!(GM_GameStatus & STATE_BEHIND_CAMERA) || GM_Camera.interp_mode == 0)
++            {
++                TpsBlendFromShown(&tps_blend_out); /* eased into the stage's view */
++            }
++            /* else the corner's view, which the game eases in from the
++               third-person view shown last frame */
++        }
++        if (mode == TPS_WALL && tps_blend_out > 0)
++        {
++            tps_blend_out--;
++            /* towards the game's view, or where the game's own blend goes
++               when one runs (a corner's view coming): one blend at a time */
++            if (GM_Camera.interp_mode != 0)
++            {
++                TpsBlendStep(&GM_Camera.position, &GM_Camera.target);
++            }
++            else
++            {
++                TpsBlendStep(&gUnkCameraStruct2_800B7868.position,
++                             &gUnkCameraStruct2_800B7868.target);
++            }
++        }
++        else
++        {
++            tps_blend_out = 0; /* other views come at once, as the game's */
 +        }
 +        if (mode == TPS_WALL && tps_resume)
 +        {
@@ -515,6 +645,10 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..0b9b5721d90a181f1d2c89a8bf63a716
 +        {
 +            tps_yaw = facing; /* behind Snake */
 +            tps_pitch = TPS_PITCH;
++        }
++        else
++        {
++            TpsBlendFromShown(&tps_blend_in); /* off the wall: eased back */
 +        }
 +        tps_resume = 0;
 +        tps_track = distance;
@@ -615,6 +749,12 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..0b9b5721d90a181f1d2c89a8bf63a716
 +    gUnkCameraStruct2_800B7868.target = tps_target;
 +    gUnkCameraStruct2_800B7868.rotate = rot;
 +    gUnkCameraStruct2_800B7868.track = tps_track;
++    if (tps_blend_in > 0)
++    {
++        /* back from the game's view (the elevator panel, a wall) */
++        tps_blend_in--;
++        TpsBlendStep(&gUnkCameraStruct2_800B7868.position, &gUnkCameraStruct2_800B7868.target);
++    }
 +    if (vita_camera_follow == 5)
 +    {
 +        V5Axis(tps_track); /* the next frame's reference */
@@ -628,16 +768,70 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..0b9b5721d90a181f1d2c89a8bf63a716
  static void Act(GV_ACT *work)
  {
      int changed;
-@@ -960,6 +1509,9 @@ static void Act(GV_ACT *work)
+@@ -960,6 +1635,11 @@ static void Act(GV_ACT *work)
              camera_act_helper4_8002F78C();
          }
  
 +#ifdef __vita__
 +        VitaTpsCamera();
++        tps_shown_eye = gUnkCameraStruct2_800B7868.position; /* for the blends */
++        tps_shown_at = gUnkCameraStruct2_800B7868.target;
 +#endif
          DG_MakeCameraMatrix(DG_Chanl(0),
              &gUnkCameraStruct2_800B7868.position,
              &gUnkCameraStruct2_800B7868.target,
+diff --git a/source/game/evpanel.c b/source/game/evpanel.c
+index 90ac2f7e8b0290ecea297be522534db9f9f5b85a..5120e3a35380d5503c04c6e3eb5e09e2ae8f0d13 100644
+--- a/source/game/evpanel.c
++++ b/source/game/evpanel.c
+@@ -337,8 +337,17 @@ static void s03e_evpanel_800C3994(void)
+     GM_Camera.type = 1;
+ }
+ 
++#ifdef __vita__
++/* PS Vita: the third-person camera (game/camera.c) gives way to the panel's
++   from its opening until Snake shows again */
++void Vita_TpsHold(int on);
++#endif
++
+ static void s03e_evpanel_800C39F8(Work *work)
+ {
++#ifdef __vita__
++    Vita_TpsHold(1);
++#endif
+     s03e_dword_800CC6B8 = work;
+ 
+     GM_SetCameraCallbackFunc(1, s03e_evpanel_800C3994);
+@@ -368,6 +377,9 @@ static void s03e_evpanel_800C39F8(Work *work)
+ 
+ static void s03e_evpanel_800C3AD0(Work *work)
+ {
++#ifdef __vita__
++    Vita_TpsHold(0); /* the third-person view eases back from the panel's */
++#endif
+     GM_Camera.flag = work->field_4C;
+     GM_Camera.interp_mode = 2;
+     GM_Camera.interp = 30;
+@@ -662,6 +674,9 @@ static void Act(Work *work)
+             DG_VisibleObjs(GM_PlayerBody->objs);
+             GM_PlayerStatus &= ~PLAYER_PAD_OFF;
+             work->field_2E = 3;
++#ifdef __vita__
++            Vita_TpsHold(0);
++#endif
+         }
+         break;
+ 
+@@ -808,6 +823,9 @@ static void Act(Work *work)
+ 
+ static void Die(Work *work)
+ {
++#ifdef __vita__
++    Vita_TpsHold(0); /* the area left during the ride */
++#endif
+     GM_FreePrim(work->field_20);
+     GM_FreePrim(work->field_24);
+ }
 diff --git a/source/game/gamed.c b/source/game/gamed.c
 index 53871f60828ac1400a76f1fa0f8acbbcc3b383bc..74521240135608e80d8c8bd0ece0ebd109582de9 100644
 --- a/source/game/gamed.c
@@ -1520,10 +1714,19 @@ index b6f487667d1008cf9a904d720123dab4de52a39e..e77f6d4550fe3eeca751f20833fbf9be
  
  #ifdef MGS_NATIVE
 diff --git a/source/menu/radio.c b/source/menu/radio.c
-index b5fac3114b2d656faa9033078310a00a8b62d74f..96aa0e1c95e4fe10c399706fdd65a81e19417f10 100644
+index b5fac3114b2d656faa9033078310a00a8b62d74f..19674322bf701899a8acec268dba87736c159c27 100644
 --- a/source/menu/radio.c
 +++ b/source/menu/radio.c
-@@ -32,6 +32,26 @@ static int ReiCodecTurboHeld(unsigned short status, int flags)
+@@ -4,6 +4,8 @@
+ #include <stdio.h>
+ #ifdef MGS_NATIVE
+ #include "mgs_language.h"
++#include "mts/mts.h"
++#include "mts/taskid.h"
+ #endif
+ #include <stdlib.h>
+ #include <sys/types.h>
+@@ -32,6 +34,26 @@ static int ReiCodecTurboHeld(unsigned short status, int flags)
  }
  #endif
  
@@ -1550,7 +1753,7 @@ index b5fac3114b2d656faa9033078310a00a8b62d74f..96aa0e1c95e4fe10c399706fdd65a81e
  #ifdef MGS_GODOT_SCENE
  #include "mgs_godot_codec.h"
  #include "mgs_godot_codec_actions.h"
-@@ -1378,6 +1398,9 @@ skip_fading:
+@@ -1378,6 +1400,9 @@ skip_fading:
              if (!(pCharaStruct2->field_18 & 1) && (CODEC_IS(MGS_CODEC_SKIP) || (pPad->release & PAD_CROSS)
  #ifdef MGS_NATIVE
                  || ReiCodecTurboHeld(pPad->status, pCharaStruct2->field_18)
@@ -1560,6 +1763,35 @@ index b5fac3114b2d656faa9033078310a00a8b62d74f..96aa0e1c95e4fe10c399706fdd65a81e
  #endif
                  ))
              {
+@@ -1412,11 +1437,17 @@ skip_fading:
+                     if (subtitles == NULL)
+                     {
+                         sub_80041118(work);
++#ifdef MGS_NATIVE
++                        /* a marked caption of a localized stream: the lines it ends
++                         * are woken below, one each time the script waits */
++                        if (!MgsLanguageCodecCaptionEnded())
++#endif
+                         menu_radio_codec_helper_helper8_80048044(work);
+                     }
+                     else
+                     {
+ #ifdef MGS_NATIVE
++                        MgsLanguageCodecCaptionShown(subtitles);
+                         if (MgsLanguageStreamActive())
+                             menu_radio_codec_helper__helper13_800410E4(work, subtitles);
+                         else
+@@ -1425,6 +1456,10 @@ skip_fading:
+                     }
+                     pCharaStruct2->field_10_subtitles = subtitles;
+                 }
++#ifdef MGS_NATIVE
++                if (MgsLanguageCodecAdvance(mts_get_task_status(MTSID_CD_READ)))
++                    menu_radio_codec_helper_helper8_80048044(work);
++#endif
+             }
+         }
+         break;
 diff --git a/source/menu/weapon.c b/source/menu/weapon.c
 index 945c1c7b4b123abd260c74b701539a9796845a0f..a7aacc49c07ccc65b49b7ab740dc79eda6f84a0d 100644
 --- a/source/menu/weapon.c
