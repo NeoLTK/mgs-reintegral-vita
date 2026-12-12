@@ -13,6 +13,7 @@
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
+#include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL.h>
@@ -241,6 +242,31 @@ extern int vita_gxm_scale_override __attribute__((weak));
 extern int vita_gxm_vram_cdram __attribute__((weak));
 
 int vita_test_codec_skip; /* --vita-test-codec-skip (menu/radio.c) */
+
+/* Where the threads run. The game thread, which also runs the PS1 tasks as
+ * fibers, stays on the first core: free to move, it could land on the render
+ * thread's core and keep it from running, at the same priority (the Vita
+ * never shares a core between threads of one priority). The system's core
+ * (core 3, shared with SceShell and its plugins) takes threads that bear
+ * being held up, the log writer and the audio mixer (vita_audio.c): the
+ * kernel refuses it to a game (0x80028025) unless the CapUnlocker plugin is
+ * installed, and they then stay where they are. --vita-game-any-core and
+ * --vita-no-core3 keep the previous placement (measurements). */
+int vita_core3 = 1;
+
+static void PlaceThreads(void) {
+    if (!HasArg("--vita-game-any-core")) {
+        int r = sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(),
+                                                     SCE_KERNEL_CPU_MASK_USER_0);
+        printf("[vita] game thread on the first core: %s\n", r >= 0 ? "yes" : "refused");
+    }
+    vita_core3 = !HasArg("--vita-no-core3");
+    if (vita_core3) {
+        int r = Vita_LogSetCores(SCE_KERNEL_CPU_MASK_SYSTEM);
+        printf("[vita] log writer on the system's core (core 3): %s\n",
+               r >= 0 ? "yes" : "refused, stays on the third core");
+    }
+}
 /* the view (game/camera.c): 0 the game's own cameras, 1 third person (the
  * near distance), 2 third person, farther (--vita-camera-view=N; the earlier
  * --vita-camera-tps is 1). Double taps on the front screen (vita_input.c) or
@@ -474,6 +500,7 @@ int main(int argc, char** argv) {
         choice = 2;
     }
     BuildArguments(choice == 2);
+    PlaceThreads();
     /* the LiveArea's Continue item, shown only with a save to continue */
     {
         extern int vita_test_livearea;

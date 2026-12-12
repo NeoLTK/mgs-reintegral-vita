@@ -109,4 +109,13 @@ void Vita_Notice(const char* title, const char* text);
 /* Continue's save needs Disc 2, which is not there: said on the title screen */
 void Vita_NoticeDiscTwo(void);
 
+/* vita_main.c: light threads may move to the system's core (core 3), which
+ * the kernel grants a game only with the CapUnlocker plugin; vita_log.c */
+extern int vita_core3;
+int Vita_LogSetCores(int mask); /* the old mask, or a negative error */
+int Vita_LogAsync(void);        /* 1: the writer thread runs */
+/* vita_profile.c: ux0:data/mgs/cmd.txt read on the log writer's thread, its
+ * commands run on the game thread */
+void Vita_CommandsPoll(void);
+
 #endif

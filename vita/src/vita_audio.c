@@ -76,6 +76,7 @@ static volatile unsigned front_tail; /* frames finished, by the mixer thread */
 int vita_audio_threaded = 1; /* 0: --vita-audio-sync */
 static bool threaded;        /* the mixer thread runs */
 static int mixer_priority = 191; /* "mixprio N" changes it */
+extern int vita_core3;           /* vita_main.c: the system's core when allowed */
 /* debug command "audiosync 1": both stages on the game thread for a while */
 volatile int vita_audio_sync_request;
 static SceUID mixer = -1, mixer_sema = -1;
@@ -226,6 +227,12 @@ static void StartMixer(void) {
      * 2026-12-10, runs a1 and m1, within their noise) */
     mixer = sceKernelCreateThread("psyz_audio_mix", MixerThread, mixer_priority, 0x4000, 0,
                                   SCE_KERNEL_CPU_MASK_USER_1, NULL);
+    if (mixer >= 0 && vita_core3) {
+        /* the system's core instead, with CapUnlocker (vita_main.c) */
+        int moved = sceKernelChangeThreadCpuAffinityMask(mixer, SCE_KERNEL_CPU_MASK_SYSTEM);
+        printf("[audio] mixer on the system's core (core 3): %s\n",
+               moved >= 0 ? "yes" : "refused, stays on the second core");
+    }
     started = mixer >= 0 ? sceKernelStartThread(mixer, 0, NULL) : mixer;
     if (started < 0) {
         ERRORF("audio mixer thread: 0x%08X", (unsigned)started);

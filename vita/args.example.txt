@@ -22,6 +22,11 @@
 #                          collapse to a line in whole pixels, as RE:INTEGRAL does on PC
 #                          (the PS1 culls them): no notch on silhouettes, but up to
 #                          5 fps less in the heaviest scenes at 3x
+# --vita-no-core3          the log writer and the audio mixer stay on cores 2 and 1 (by
+#                          default they move to the system core 3 when the CapUnlocker
+#                          plugin allows it)
+# --vita-game-any-core     the game thread free to move between cores (by default it
+#                          stays on the first one, away from the render thread)
 # --vita-no-gpu-thread     the PS1 GPU queue on the game's core (no render thread)
 # --vita-audio-sync        reverb and final mixing on the game's core
 # --vita-audio-short       46 ms of queued sound instead of 81 (dropouts possible)

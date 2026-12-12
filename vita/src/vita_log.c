@@ -25,7 +25,7 @@ static char ring[RING_BYTES];
 static unsigned head, tail; /* free-running byte counts, under `lock` */
 static unsigned dropped;
 static SceKernelLwMutexWork lock;
-static SceUID file = -1;
+static SceUID file = -1, writer = -1;
 static int out_fd = -1, err_fd = -1;
 static volatile int running;
 
@@ -78,14 +78,24 @@ static int Drain(void) {
 }
 
 static int WriterThread(SceSize args, void* argp) {
+    unsigned pass = 0;
     (void)args;
     (void)argp;
     while (running) {
         while (Drain()) {
         }
+        /* the debug commands' file, read here rather than on the game
+         * thread, where a memory card access could hold up a frame */
+        if (++pass % 5 == 0) {
+            Vita_CommandsPoll();
+        }
         sceKernelDelayThread(100 * 1000);
     }
     return 0;
+}
+
+int Vita_LogAsync(void) {
+    return running;
 }
 
 ssize_t __real__write_r(struct _reent* r, int fd, const void* buf, size_t n);
@@ -120,8 +130,15 @@ void Vita_LogStartAsync(const char* path) {
     out_fd = fileno(stdout);
     err_fd = fileno(stderr);
     running = 1;
+    writer = thread;
     sceKernelStartThread(thread, 0, NULL);
     printf("[log] asynchronous (stdout fd %d, stderr fd %d)\n", out_fd, err_fd);
+}
+
+/* the writer on other cores (vita_main.c: the system's core when allowed):
+ * the old mask, or a negative error */
+int Vita_LogSetCores(int mask) {
+    return writer >= 0 ? sceKernelChangeThreadCpuAffinityMask(writer, mask) : -1;
 }
 
 /* writes everything logged so far (exit, fatal errors) */

@@ -37,6 +37,10 @@ kept in [README.upstream.md](README.upstream.md).
 - Your own *Metal Gear Solid Integral* Disc 1 (`SLPM-86247`) and Disc 2
   (`SLPM-86248`), each as a single-track MODE2/2352 BIN/CUE image. Disc 2 is
   needed from the end of Disc 1.
+- Optional: the [CapUnlocker](https://github.com/GrapheneCt/CapUnlocker) plugin
+  (under `*KERNEL`), which lets a game use the fourth CPU core: the port then
+  moves its log writer and its sound mixing there. The game also runs
+  without it.
 
 ## Installing
 

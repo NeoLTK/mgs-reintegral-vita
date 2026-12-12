@@ -27,6 +27,24 @@ static uint64_t worst_slots[VPROF_COUNT];
 static uint64_t worst_frame_us, last_frame_end;
 static unsigned hitches;
 static SceUID game_thread = -1;
+/* the core the game thread ran on at each frame boundary (4: unknown), and
+ * its core changes, for the report (vita_main.c PlaceThreads) */
+static unsigned game_cores[5];
+static int game_moves_seen = -1, game_moves;
+
+static void CountGameCore(void) {
+    SceKernelThreadInfo info;
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    if (sceKernelGetThreadInfo(game_thread, &info) < 0) {
+        return;
+    }
+    game_cores[info.currentCpuId >= 0 && info.currentCpuId < 4 ? info.currentCpuId : 4]++;
+    if (game_moves_seen >= 0) {
+        game_moves += info.changeCpuCount - game_moves_seen;
+    }
+    game_moves_seen = info.changeCpuCount;
+}
 
 uint64_t Vita_ProfileNow(void) { return sceKernelGetProcessTimeWide(); }
 
@@ -76,6 +94,13 @@ void Vita_ProfileReport(const char* tag) {
     printf("[prof] clocks: arm %d bus %d gpu %d xbar %d MHz\n", scePowerGetArmClockFrequency(),
            scePowerGetBusClockFrequency(), scePowerGetGpuClockFrequency(),
            scePowerGetGpuXbarClockFrequency());
+    if (game_thread >= 0) {
+        printf("[prof] game thread per core: %u %u %u %u (unknown %u), core changes %d\n",
+               game_cores[0], game_cores[1], game_cores[2], game_cores[3], game_cores[4],
+               game_moves);
+        memset(game_cores, 0, sizeof(game_cores));
+        game_moves = 0;
+    }
     Vita_RenderStatsReport(counts[VPROF_PRESENT]);
     for (int i = 0; i < VPROF_COUNT; ++i) {
         totals[i] = 0;
@@ -92,26 +117,54 @@ void Vita_ProfileReport(const char* tag) {
  * (vita_autosave.c), run here on the game's thread */
 void Vita_AutosaveDebug(void);
 
-static void PollCommands(void) {
+/* cmd.txt, read on the log writer's thread (vita_log.c) so that no memory
+ * card access holds up a frame (measured: up to 33 ms behind other writes),
+ * its text handed to the game thread; without that thread, read here */
+static char mailbox[512];
+static volatile int mailbox_full;
+
+static int ReadCommandFile(char* text, int size) {
     static const char path[] = VITA_DATA_DIR "/cmd.txt";
-    char text[512];
     SceIoStat st;
     SceUID fd;
     int n;
     if (sceIoGetstat(path, &st) < 0) {
-        return;
+        return 0;
     }
     fd = sceIoOpen(path, SCE_O_RDONLY, 0);
     if (fd < 0) {
-        return;
+        return 0;
     }
-    n = sceIoRead(fd, text, sizeof(text) - 1);
+    n = sceIoRead(fd, text, size - 1);
     sceIoClose(fd);
     sceIoRemove(path);
     if (n <= 0) {
-        return;
+        return 0;
     }
     text[n] = 0;
+    return n;
+}
+
+void Vita_CommandsPoll(void) {
+    if (!mailbox_full && ReadCommandFile(mailbox, sizeof(mailbox))) {
+        __sync_synchronize();
+        mailbox_full = 1;
+    }
+}
+
+static void PollCommands(void) {
+    char text[512];
+    if (Vita_LogAsync()) {
+        if (!mailbox_full) {
+            return;
+        }
+        __sync_synchronize();
+        memcpy(text, mailbox, sizeof(text));
+        __sync_synchronize();
+        mailbox_full = 0;
+    } else if (!ReadCommandFile(text, sizeof(text))) {
+        return;
+    }
     for (char* line = strtok(text, "\r\n"); line; line = strtok(NULL, "\r\n")) {
         printf("[cmd] %s\n", line);
         if (strcmp(line, "autosave") == 0) {
@@ -232,6 +285,7 @@ int __wrap_VSync(int mode) {
     }
     last_frame_end = last_end;
     memset(frame_slots, 0, sizeof(frame_slots));
+    CountGameCore();
 
     if (++polls % 30 == 0) {
         uint64_t t = Vita_ProfileNow();
