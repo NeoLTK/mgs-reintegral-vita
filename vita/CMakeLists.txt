@@ -188,14 +188,16 @@ set(RE_HOST_SOURCES
     mgs_controller_ports.c mgs_mantis_memory.c mgs_checkpoint.c
     mgs_ending_probe.c mgs_completed_load_probe.c mgs_escape_route.c
     mgs_rex_probe.c mgs_liquid_probe.c mgs_garage_route.c mgs_video.c
-    mgs_visibility.c mgs_frame_timing.c mgs_texture_correction.c
+    mgs_visibility.c mgs_frame_timing.c
     mgs_loading.c mgs_language.c mgs_subtitles.c mgs_text_layout.c
     mgs_radar.c mgs_save_ui.c mgs_save_menu.c)
-# replaced: mgs_threads.c (Windows fibers), mgs_crash_win32.c (minidumps)
+# replaced: mgs_threads.c (Windows fibers), mgs_crash_win32.c (minidumps),
+# mgs_texture_correction.c (vita_texture_correction.c: the same, faster on the Vita)
 list(TRANSFORM RE_HOST_SOURCES PREPEND ${RE}/src/)
 
 add_executable(mgs_vita ${RE_HOST_SOURCES}
     ${VITA_SRC}/vita_main.c
+    ${VITA_SRC}/vita_texture_correction.c  # RE:INTEGRAL projected geometry (see the file)
     ${VITA_SRC}/vita_menu.c               # options menu before the game (LiveArea)
     ${VITA_SRC}/vita_pause.c              # settings and quick save in the pause screen
     ${VITA_SRC}/vita_card.c               # the memory card side of the quick save, Continue

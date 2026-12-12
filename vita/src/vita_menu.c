@@ -38,6 +38,8 @@
 enum {
     OPT_FORMAT,
     OPT_SCALE,
+    OPT_GEOMETRY, /* RE:INTEGRAL's --geometry-precision */
+    OPT_TEXTURES, /* RE:INTEGRAL's --texture-correction */
     OPT_GPU_THREAD,
     OPT_MIXER,
     OPT_LATENCY,
@@ -70,6 +72,14 @@ static const Option options[OPT_COUNT] = {
     {NULL, "Internal resolution", {"3×", "2×"},
      {"The sharpest: the game is rendered at 3× (larger than the screen), then scaled down.",
       "Rendered at 2× then scaled up: a little softer, less work for the GPU."}},
+    {NULL, "Subpixel geometry", {"Off", "On"},
+     {"As on the PS1: the corners of models snap to whole pixels, so models shake as they or"
+      " the camera move.",
+      "Models are drawn at their exact position on screen: the PS1's polygon jitter is gone."}},
+    {NULL, "Perspective-correct textures", {"Off", "On"},
+     {"As on the PS1: textures bend and swim across large polygons seen at an angle.",
+      "The textures of models follow the perspective, without bending. A little more work for"
+      " the GPU."}},
     {"PERFORMANCE", "Render thread", {"On", "Off"},
      {"The game's graphics commands run on another core: much smoother in busy scenes, up"
       " to one frame of delay.",
@@ -153,6 +163,7 @@ static bool Visible(int i) {
  * ending with '=' carry theirs */
 static const char* const menu_flags[] = {"--widescreen",        "--resolution",
                                          "--vita-scale2",       "--vita-scale3",
+                                         "--geometry-precision", "--texture-correction",
                                          "--vita-no-gpu-thread", "--vita-audio-sync",
                                          "--vita-audio-short",  "--vita-l2r2-rear",
                                          "--vita-touch-deadzone=",
@@ -252,6 +263,10 @@ static void LoadValues(void) {
                 wide = true;
             } else if (TokenIs(token, n, "--vita-scale2")) {
                 values[OPT_SCALE] = 1;
+            } else if (TokenIs(token, n, "--geometry-precision")) {
+                values[OPT_GEOMETRY] = 1;
+            } else if (TokenIs(token, n, "--texture-correction")) {
+                values[OPT_TEXTURES] = 1;
             } else if (TokenIs(token, n, "--vita-no-gpu-thread")) {
                 values[OPT_GPU_THREAD] = 1;
             } else if (TokenIs(token, n, "--vita-audio-sync")) {
@@ -361,6 +376,12 @@ static bool SaveValues(void) {
           f);
     if (values[OPT_SCALE]) {
         fputs("--vita-scale2\n", f);
+    }
+    if (values[OPT_GEOMETRY]) {
+        fputs("--geometry-precision\n", f);
+    }
+    if (values[OPT_TEXTURES]) {
+        fputs("--texture-correction\n", f);
     }
     if (values[OPT_GPU_THREAD]) {
         fputs("--vita-no-gpu-thread\n", f);

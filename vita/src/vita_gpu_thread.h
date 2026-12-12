@@ -4,6 +4,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <psyz/gpu.h>
 
 /* installs the hooks into PSY-Z's GPU queue; the thread starts on first use,
  * from the game thread, after the renderer's initialisation */
@@ -28,5 +29,13 @@ void Vita_GpuThreadDrain(void);
 /* on the GPU thread: its time since the last call, in microseconds: waiting
  * for records, presenting, the rest */
 void Vita_GpuThreadTakeTimes(uint64_t out[3]);
+
+/* RE:INTEGRAL's projected-geometry lookup (NULL: off), called on the game
+ * thread when DrawOTag copies a table; the renderer then gets each polygon
+ * packet's vertices through Vita_RenderPacketGeometry */
+void Vita_GpuThreadSetGeometry(PsyzGeometryCallback callback);
+
+/* true on the GPU thread once it runs */
+bool Vita_GpuThreadOnRenderThread(void);
 
 #endif

@@ -148,8 +148,9 @@ typedef struct {
     uint16_t clut;      /* aExtra.x */
     uint16_t flags;     /* aExtra.y */
     uint8_t tw[4];      /* aTwin: and_x, and_y, or_x, or_y */
+    float w;            /* aW: 1, or a model polygon's relative depth (texture correction) */
 } GxmVertex;
-_Static_assert(sizeof(GxmVertex) == 28, "vertex layout");
+_Static_assert(sizeof(GxmVertex) == 32, "vertex layout");
 
 typedef struct {
     float x, y, u, v;
@@ -164,6 +165,7 @@ typedef struct {
     int raw_x, raw_y;
     int u, v;
     uint8_t r, g, b;
+    float w; /* see GxmVertex */
 } PrimVertex;
 
 typedef struct {
@@ -172,9 +174,9 @@ typedef struct {
 } GpuBlock;
 
 /* fast-path vertex before clipping: native VRAM coordinates, page-relative
- * texel coordinates, colour 0-255 */
+ * texel coordinates, colour 0-255, w (see GxmVertex) */
 typedef struct {
-    float x, y, u, v, r, g, b;
+    float x, y, u, v, r, g, b, w;
 } ClipVertex;
 
 /* where a fast-path primitive's texels are: texel (u,v) of the page is
@@ -185,10 +187,12 @@ typedef struct {
     float base_u, base_v, scale_u, scale_v;
 } TexMap;
 
-/* everything a batch of vertices is drawn with */
+/* everything a batch of vertices is drawn with; persp: vertices with w other
+ * than 1 (corrected textures), drawn by the w programs */
 typedef struct {
     uint8_t prog, view, blend, set_mask, check_mask;
     const void* palette;
+    uint8_t persp;
 } DrawState;
 
 typedef struct {
@@ -309,8 +313,49 @@ static FragProgram programs[PROG_COUNT] = {
     [PROG_TEX_OPAQUE] = {"tex_opaque_f", tex_opaque_f_cg, false},
 };
 
+/* the same with w, for the batches of polygons whose textures are corrected
+ * (see psx_v_w_cg); a NULL source reuses the program of programs[], linked
+ * to fast_v_w */
+static SceGxmShaderPatcherId psx_v_w_id, fast_v_w_id;
+static const SceGxmProgram *psx_v_w_gxp, *fast_v_w_gxp;
+static SceGxmVertexProgram *psx_vp_w, *fast_vp_w;
+static FragProgram programs_w[PROG_COUNT] = {
+    [PROG_SLOW] = {"psx_f_w", psx_f_w_cg, true},
+    [PROG_TEX] = {"tex_f_w", tex_f_w_cg, false},
+    [PROG_TEX_NATIVE] = {"tex_native_f_w", tex_native_f_w_cg, false},
+    [PROG_FLAT] = {"flat_f", NULL, false},
+    [PROG_FLAT_NATIVE] = {"flat_native_f", NULL, false},
+    [PROG_COPY] = {"copy_f", NULL, false},
+    [PROG_TEX_OPAQUE] = {"tex_opaque_f_w", tex_opaque_f_w_cg, false},
+};
+static bool programs_w_ready;
+
 static DrawState batch_state;
-static int bound_prog = -1; /* programs set in the current scene */
+static int bound_prog = -1; /* programs set in the current scene (+PROG_COUNT: the w set) */
+
+/* ===== RE:INTEGRAL's projected geometry =====
+ * --geometry-precision and --texture-correction (src/mgs_texture_correction.c,
+ * renderers/modern): libdg records, for each vertex of a model polygon, its
+ * X and Y on screen as floats and its camera-space depth. A polygon all of
+ * whose vertices have them is drawn at the float positions (no snapping of
+ * the vertices to whole PS1 pixels: no shaking) and/or with its texture
+ * coordinates interpolated in perspective (no warping). Everything else is
+ * drawn as before. With the GPU thread, the vertices are looked up when
+ * DrawOTag copies the table (vita_gpu_thread.c) and come with each packet
+ * (Vita_RenderPacketGeometry); without it, the game's lookup is called here. */
+static PsyzGeometryCallback geom_callback;
+static bool geom_precision, geom_textures; /* what the game enabled */
+/* "geometry N" (A/B tests): bit 0 precision, bit 1 textures, of those
+ * enabled; 4 no lookups at DrawOTag, 8 the game side's counts and timings,
+ * 16 thin faces drawn (vita_texture_correction.c, --vita-geometry-thin-faces) */
+static int geom_debug = 3;
+/* RE:INTEGRAL's channel state (mgs_video.c): the projected geometry serves
+ * the world channel only, not screen-aligned 2D nor framebuffer effects */
+static bool geom_screen_aligned, geom_fb_sampling;
+/* the packet being dispatched and its vertices (x, y, depth each) */
+static const void* packet_geom_at;
+static const float* packet_geom;
+static unsigned packet_geom_count;
 
 static bool in_scene;
 /* the last scene (fb or display) set a dependency the next one has not
@@ -343,9 +388,16 @@ static SceGxmColorSurface fb_window_surface;
  *   1 fb windows   2 textured programs without discard   3 flat colour
  *   instead of textures   4 primitives sampling fb (VIEW_FB) not drawn
  *   5 semi-transparent ones not drawn   6 nothing drawn (the tiles alone)
- *   10 texel footprints (opaque program for textures without transparency) */
+ *   10 texel footprints (opaque program for textures without transparency)
+ *   11 corrected textures (with --texture-correction) */
 static int ab_test, ab_phase;
 #define AB_ON(n) (ab_test == (n) && ab_phase)
+
+/* textures are corrected (the w programs draw the batches that need them);
+ * "abtest 11": every other frame */
+static bool UseWPrograms(void) {
+    return programs_w_ready && geom_textures && (geom_debug & 2) && (ab_test != 11 || ab_phase);
+}
 
 /* tight windows around each scene (measurement mode, off by default) */
 static bool TightWindows(void) { return ab_test == 1 ? ab_phase != 0 : fb_windows != 0; }
@@ -458,6 +510,12 @@ static struct {
     /* CPU writes staged (and their pixels), transfers into vram16 issued for
      * them, scenes ended for a draw sampling staged words */
     unsigned staged, staged_px, uploads, upload_breaks;
+    unsigned polygons;  /* polygon primitives */
+    unsigned projected; /* those drawn with the game's projected geometry */
+    /* their vertices moved to the float positions, and how far they moved
+     * from the packet's whole pixels in total (|dx| + |dy|, PS1 pixels) */
+    unsigned precise_vertices;
+    float precise_shift;
 } stats;
 
 /* "trace N" debug command: logs the GPU commands of the next N frames */
@@ -598,29 +656,38 @@ static void DisplayCallback(const void* callback_data) {
 
 /* ===== programs ===== */
 
-/* a vertex program reading the first `count` attributes of GxmVertex */
+/* a vertex program reading the attributes of GxmVertex in `mask` (bit i:
+ * names[i]) */
+#define ATTRIBUTES_PSX 0x0Fu
+#define ATTRIBUTES_FAST 0x03u
+#define ATTRIBUTE_W 0x10u
 static bool CreatePsxVertexProgram(const SceGxmProgram* gxp, SceGxmShaderPatcherId id,
-                                   int count, SceGxmVertexProgram** out) {
-    static const char* const names[4] = {"aPosUV", "aColor", "aExtra", "aTwin"};
-    static const SceGxmAttributeFormat formats[4] = {
+                                   unsigned mask, SceGxmVertexProgram** out) {
+    static const char* const names[5] = {"aPosUV", "aColor", "aExtra", "aTwin", "aW"};
+    static const SceGxmAttributeFormat formats[5] = {
         SCE_GXM_ATTRIBUTE_FORMAT_F32, SCE_GXM_ATTRIBUTE_FORMAT_U8N,
-        SCE_GXM_ATTRIBUTE_FORMAT_U16, SCE_GXM_ATTRIBUTE_FORMAT_U8};
-    static const unsigned short offsets[4] = {0, 16, 20, 24};
-    static const unsigned char counts[4] = {4, 4, 2, 4};
-    SceGxmVertexAttribute attributes[4];
+        SCE_GXM_ATTRIBUTE_FORMAT_U16, SCE_GXM_ATTRIBUTE_FORMAT_U8, SCE_GXM_ATTRIBUTE_FORMAT_F32};
+    static const unsigned short offsets[5] = {0, 16, 20, 24, 28};
+    static const unsigned char counts[5] = {4, 4, 2, 4, 1};
+    SceGxmVertexAttribute attributes[5];
     SceGxmVertexStream stream = {sizeof(GxmVertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT};
-    int err;
-    for (int i = 0; i < count; ++i) {
-        const SceGxmProgramParameter* p = sceGxmProgramFindParameterByName(gxp, names[i]);
+    int err, count = 0;
+    for (int i = 0; i < 5; ++i) {
+        const SceGxmProgramParameter* p;
+        if (!(mask & (1u << i))) {
+            continue;
+        }
+        p = sceGxmProgramFindParameterByName(gxp, names[i]);
         if (!p) {
             ERRORF("vertex program has no attribute %s", names[i]);
             return false;
         }
-        attributes[i].streamIndex = 0;
-        attributes[i].offset = offsets[i];
-        attributes[i].format = formats[i];
-        attributes[i].componentCount = counts[i];
-        attributes[i].regIndex = sceGxmProgramParameterGetResourceIndex(p);
+        attributes[count].streamIndex = 0;
+        attributes[count].offset = offsets[i];
+        attributes[count].format = formats[i];
+        attributes[count].componentCount = counts[i];
+        attributes[count].regIndex = sceGxmProgramParameterGetResourceIndex(p);
+        count++;
     }
     err = sceGxmShaderPatcherCreateVertexProgram(patcher, id, attributes, count, &stream, 1,
                                                  out);
@@ -628,6 +695,86 @@ static bool CreatePsxVertexProgram(const SceGxmProgram* gxp, SceGxmShaderPatcher
         ERRORF("sceGxmShaderPatcherCreateVertexProgram 0x%08X", (unsigned)err);
         return false;
     }
+    return true;
+}
+
+/* a registered fragment program, linked to the vertex program it runs with */
+static bool CreateFragProgram(FragProgram* p, const SceGxmProgram* slow_v,
+                              const SceGxmProgram* fast_v) {
+    const SceGxmProgramParameter* tex;
+    int err = sceGxmShaderPatcherCreateFragmentProgram(
+        patcher, p->id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, NULL,
+        p->slow ? slow_v : fast_v, &p->fp);
+    if (err < 0) {
+        ERRORF("fragment program %s: 0x%08X", p->name, (unsigned)err);
+        return false;
+    }
+    p->u_mode = sceGxmProgramFindParameterByName(p->gxp, "uMode");
+    p->u_blend = sceGxmProgramFindParameterByName(p->gxp, "uBlend");
+    p->u_params = sceGxmProgramFindParameterByName(p->gxp, "uParams");
+    p->u_clip = sceGxmProgramFindParameterByName(p->gxp, "uClip");
+    tex = sceGxmProgramFindParameterByName(p->gxp, p->slow ? "vram" : "tex");
+    p->tex_unit = tex ? (int)sceGxmProgramParameterGetResourceIndex(tex) : -1;
+    return true;
+}
+
+static bool ProgramsComplete(const FragProgram* set) {
+    if (!set[PROG_SLOW].u_params || !set[PROG_SLOW].u_clip || set[PROG_SLOW].tex_unit < 0 ||
+        set[PROG_TEX].tex_unit < 0 || set[PROG_TEX_NATIVE].tex_unit < 0 ||
+        set[PROG_COPY].tex_unit < 0) {
+        ERRORF("shader parameters missing");
+        return false;
+    }
+    return true;
+}
+
+/* the w programs (see psx_v_w_cg), loaded once when textures are to be
+ * corrected: without the option the renderer compiles and runs exactly what
+ * it did before. Needs the patcher; runs where GXM is used. */
+static bool LoadWPrograms(void) {
+    static bool tried;
+    bool ok;
+    if (programs_w_ready || tried) {
+        return programs_w_ready;
+    }
+    tried = true;
+    psx_v_w_gxp = Vita_ShaderGet("psx_v_w", psx_v_w_cg, VITA_SHADER_VERTEX);
+    fast_v_w_gxp = Vita_ShaderGet("fast_v_w", fast_v_w_cg, VITA_SHADER_VERTEX);
+    ok = psx_v_w_gxp && fast_v_w_gxp;
+    for (int i = 0; i < PROG_COUNT; ++i) {
+        FragProgram* p = &programs_w[i];
+        p->gxp = p->source ? Vita_ShaderGet(p->name, p->source, VITA_SHADER_FRAGMENT)
+                           : programs[i].gxp;
+        ok &= p->gxp != NULL;
+    }
+    Vita_ShaderReleaseCompiler();
+    if (!ok) {
+        ERRORF("perspective programs did not compile");
+        return false;
+    }
+    sceGxmShaderPatcherRegisterProgram(patcher, psx_v_w_gxp, &psx_v_w_id);
+    sceGxmShaderPatcherRegisterProgram(patcher, fast_v_w_gxp, &fast_v_w_id);
+    if (!CreatePsxVertexProgram(psx_v_w_gxp, psx_v_w_id, ATTRIBUTES_PSX | ATTRIBUTE_W, &psx_vp_w) ||
+        !CreatePsxVertexProgram(fast_v_w_gxp, fast_v_w_id, ATTRIBUTES_FAST | ATTRIBUTE_W,
+                                &fast_vp_w)) {
+        return false;
+    }
+    for (int i = 0; i < PROG_COUNT; ++i) {
+        FragProgram* p = &programs_w[i];
+        if (p->source) {
+            sceGxmShaderPatcherRegisterProgram(patcher, p->gxp, &p->id);
+        } else {
+            p->id = programs[i].id;
+        }
+        if (!CreateFragProgram(p, psx_v_w_gxp, fast_v_w_gxp)) {
+            return false;
+        }
+    }
+    if (!ProgramsComplete(programs_w)) {
+        return false;
+    }
+    programs_w_ready = true;
+    printf("[gpu] perspective-correct texture programs loaded\n");
     return true;
 }
 
@@ -654,33 +801,17 @@ static bool LoadPrograms(void) {
     sceGxmShaderPatcherRegisterProgram(patcher, present_f_gxp, &present_f_id);
     sceGxmShaderPatcherRegisterProgram(patcher, clear_f_gxp, &clear_f_id);
 
-    if (!CreatePsxVertexProgram(psx_v_gxp, psx_v_id, 4, &psx_vp) ||
-        !CreatePsxVertexProgram(fast_v_gxp, fast_v_id, 2, &fast_vp)) {
+    if (!CreatePsxVertexProgram(psx_v_gxp, psx_v_id, ATTRIBUTES_PSX, &psx_vp) ||
+        !CreatePsxVertexProgram(fast_v_gxp, fast_v_id, ATTRIBUTES_FAST, &fast_vp)) {
         return false;
     }
     for (int i = 0; i < PROG_COUNT; ++i) {
-        FragProgram* p = &programs[i];
-        const SceGxmProgramParameter* tex;
-        int err;
-        sceGxmShaderPatcherRegisterProgram(patcher, p->gxp, &p->id);
-        err = sceGxmShaderPatcherCreateFragmentProgram(
-            patcher, p->id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE,
-            NULL, p->slow ? psx_v_gxp : fast_v_gxp, &p->fp);
-        if (err < 0) {
-            ERRORF("fragment program %s: 0x%08X", p->name, (unsigned)err);
+        sceGxmShaderPatcherRegisterProgram(patcher, programs[i].gxp, &programs[i].id);
+        if (!CreateFragProgram(&programs[i], psx_v_gxp, fast_v_gxp)) {
             return false;
         }
-        p->u_mode = sceGxmProgramFindParameterByName(p->gxp, "uMode");
-        p->u_blend = sceGxmProgramFindParameterByName(p->gxp, "uBlend");
-        p->u_params = sceGxmProgramFindParameterByName(p->gxp, "uParams");
-        p->u_clip = sceGxmProgramFindParameterByName(p->gxp, "uClip");
-        tex = sceGxmProgramFindParameterByName(p->gxp, p->slow ? "vram" : "tex");
-        p->tex_unit = tex ? (int)sceGxmProgramParameterGetResourceIndex(tex) : -1;
     }
-    if (!programs[PROG_SLOW].u_params || !programs[PROG_SLOW].u_clip ||
-        programs[PROG_SLOW].tex_unit < 0 || programs[PROG_TEX].tex_unit < 0 ||
-        programs[PROG_TEX_NATIVE].tex_unit < 0 || programs[PROG_COPY].tex_unit < 0) {
-        ERRORF("shader parameters missing");
+    if (!ProgramsComplete(programs)) {
         return false;
     }
     {
@@ -712,6 +843,12 @@ static bool LoadPrograms(void) {
             return false;
         }
         present_unit = sceGxmProgramParameterGetResourceIndex(p);
+    }
+    /* texture correction asked for before GXM started (without the GPU
+     * thread): its programs now, or the option is dropped */
+    if (geom_textures && !LoadWPrograms()) {
+        geom_textures = false;
+        printf("[gpu] --texture-correction unavailable: drawn without it\n");
     }
     return true;
 }
@@ -1213,7 +1350,12 @@ static void UpdateClipUniform(void) {
 
 static void FlushBatch(void) {
     const DrawState* s = &batch_state;
-    const FragProgram* p = &programs[s->prog];
+    /* 0 the ordinary programs, 1 the w ones, only for the batches whose
+     * vertices have w (corrected textures): everything else is drawn by the
+     * same programs as without the option */
+    int set = s->persp && UseWPrograms() ? 1 : 0;
+    const FragProgram* p = set ? &programs_w[s->prog] : &programs[s->prog];
+    int prog = s->prog + set * PROG_COUNT;
     if (!batch_count) {
         return;
     }
@@ -1224,10 +1366,12 @@ static void FlushBatch(void) {
         batch_count = 0;
         return;
     }
-    if (bound_prog != s->prog) {
-        sceGxmSetVertexProgram(context, p->slow ? psx_vp : fast_vp);
+    if (bound_prog != prog) {
+        static SceGxmVertexProgram** const vertex[2][2] = {{&fast_vp, &psx_vp},
+                                                            {&fast_vp_w, &psx_vp_w}};
+        sceGxmSetVertexProgram(context, *vertex[set][p->slow]);
         sceGxmSetFragmentProgram(context, p->fp);
-        bound_prog = s->prog;
+        bound_prog = prog;
     }
     if (p->tex_unit >= 0) {
         if (s->view == VIEW_P4 || s->view == VIEW_P8) {
@@ -1283,7 +1427,7 @@ static void FlushBatch(void) {
 static bool SameState(const DrawState* a, const DrawState* b) {
     return a->prog == b->prog && a->view == b->view && a->blend == b->blend &&
            a->set_mask == b->set_mask && a->check_mask == b->check_mask &&
-           a->palette == b->palette;
+           a->palette == b->palette && a->persp == b->persp;
 }
 
 /* the vertices reserved next are drawn with this state */
@@ -1827,6 +1971,7 @@ static PrimVertex MakeVertex(uint32_t xy, uint32_t color) {
     p.r = color & 0xFF;
     p.g = (color >> 8) & 0xFF;
     p.b = (color >> 16) & 0xFF;
+    p.w = 1.0f;
     return p;
 }
 
@@ -2007,6 +2152,7 @@ static DrawState FastState(bool textured, bool semi, uint16_t tpage, uint8_t vie
     s.set_mask = set_mask;
     s.check_mask = check_mask;
     s.palette = palette;
+    s.persp = 0;
     return s;
 }
 
@@ -2085,17 +2231,30 @@ static void PutFastVertex(GxmVertex* out, const ClipVertex* p, const TexMap* m) 
     out->clut = 0;
     out->flags = 0;
     memset(out->tw, 0, sizeof(out->tw));
+    out->w = p->w;
 }
 
+/* the point at t along the screen edge a-b. Position and colour are affine
+ * on screen; texture coordinates too, unless w differs (corrected textures):
+ * then u/w, v/w and 1/w are the affine ones, as the GPU interpolates them */
 static ClipVertex LerpVertex(const ClipVertex* a, const ClipVertex* b, float t) {
     ClipVertex o;
     o.x = a->x + (b->x - a->x) * t;
     o.y = a->y + (b->y - a->y) * t;
-    o.u = a->u + (b->u - a->u) * t;
-    o.v = a->v + (b->v - a->v) * t;
     o.r = a->r + (b->r - a->r) * t;
     o.g = a->g + (b->g - a->g) * t;
     o.b = a->b + (b->b - a->b) * t;
+    if (a->w == b->w) {
+        o.u = a->u + (b->u - a->u) * t;
+        o.v = a->v + (b->v - a->v) * t;
+        o.w = a->w;
+    } else {
+        float qa = 1.0f / a->w, qb = 1.0f / b->w;
+        float q = qa + (qb - qa) * t;
+        o.u = (a->u * qa + (b->u * qb - a->u * qa) * t) / q;
+        o.v = (a->v * qa + (b->v * qb - a->v * qa) * t) / q;
+        o.w = 1.0f / q;
+    }
     return o;
 }
 
@@ -2214,6 +2373,7 @@ static void EmitFastRect(float x0, float y0, float x1, float y1, float u0, float
         c[i].r = r;
         c[i].g = g;
         c[i].b = b;
+        c[i].w = 1.0f;
     }
     out = Reserve(6);
     for (int i = 0; i < 6; ++i) {
@@ -2223,10 +2383,12 @@ static void EmitFastRect(float x0, float y0, float x1, float y1, float u0, float
 
 /* ----- slow path: psx_f, exact per-pixel emulation ----- */
 
-static void UseSlowState(void) {
-    DrawState s = {PROG_SLOW, VIEW_1555, BLEND_NONE, set_mask, check_mask, NULL};
+static void UseSlowStateW(bool persp) {
+    DrawState s = {PROG_SLOW, VIEW_1555, BLEND_NONE, set_mask, check_mask, NULL, persp};
     UseState(&s);
 }
+
+static void UseSlowState(void) { UseSlowStateW(false); }
 
 static void PutVertex(GxmVertex* out, const PrimVertex* p, float offset,
                       uint16_t flags, uint16_t clut) {
@@ -2241,6 +2403,7 @@ static void PutVertex(GxmVertex* out, const PrimVertex* p, float offset,
     out->clut = clut;
     out->flags = flags;
     memcpy(out->tw, twin, 4);
+    out->w = p->w;
 }
 
 /* an axis-aligned rectangle in VRAM pixels, x0..x1 exclusive */
@@ -2262,6 +2425,7 @@ static void EmitRectSlow(float x0, float y0, float x1, float y1, int u0, int v0,
         c[i].b = b;
         c[i].u = 0;
         c[i].v = 0;
+        c[i].w = 1.0f;
     }
     for (int i = 0; i < 6; ++i) {
         int k = order[i];
@@ -2323,7 +2487,8 @@ static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, boo
             flags |= F_DITHER;
         }
         BeforeDraw(fx0, fy0, fx1, fy1, false);
-        UseSlowState();
+        UseSlowStateW(v[0].w != 1.0f || v[1].w != 1.0f || v[2].w != 1.0f ||
+                      (count == 4 && v[3].w != 1.0f));
         out = Reserve(count == 4 ? 6 : 3);
         PutVertex(&out[0], &v[0], offset, flags, clut);
         PutVertex(&out[1], &v[1], offset, flags, clut);
@@ -2354,6 +2519,11 @@ static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, boo
             c[i].r = raw ? 128.0f : (float)v[i].r;
             c[i].g = raw ? 128.0f : (float)v[i].g;
             c[i].b = raw ? 128.0f : (float)v[i].b;
+            /* a texture sampled from fb is a screen effect laid out on the
+             * screen (the stealth camouflage's texels are where its vertices
+             * are on screen): affine as before */
+            c[i].w = view == VIEW_FB ? 1.0f : v[i].w;
+            s.persp |= c[i].w != 1.0f;
         }
         UseState(&s);
         EmitFastTriangle(&c[0], &c[1], &c[2], &m);
@@ -2395,10 +2565,10 @@ static void EmitLine(PrimVertex a, PrimVertex b, bool semi) {
     }
     {
         ClipVertex q[4] = {
-            {a.x, a.y, 0, 0, a.r, a.g, a.b},
-            {b.x + ex, b.y + ey, 0, 0, b.r, b.g, b.b},
-            {b.x + ex + ox, b.y + ey + oy, 0, 0, b.r, b.g, b.b},
-            {a.x + ox, a.y + oy, 0, 0, a.r, a.g, a.b},
+            {a.x, a.y, 0, 0, a.r, a.g, a.b, 1.0f},
+            {b.x + ex, b.y + ey, 0, 0, b.r, b.g, b.b, 1.0f},
+            {b.x + ex + ox, b.y + ey + oy, 0, 0, b.r, b.g, b.b, 1.0f},
+            {a.x + ox, a.y + oy, 0, 0, a.r, a.g, a.b, 1.0f},
         };
         EmitFastTriangle(&q[0], &q[1], &q[2], &flat);
         EmitFastTriangle(&q[0], &q[2], &q[3], &flat);
@@ -2472,6 +2642,79 @@ static bool IsFullWidthBand(const u_long* packets, int length) {
     return corners == 15;
 }
 
+/* the GPU thread, around the dispatch of a copied packet that starts with a
+ * polygon: the game's projected vertices for it (x, y, depth each) */
+void Vita_RenderPacketGeometry(const void* packet, const float* vertices, unsigned count) {
+    packet_geom_at = packet;
+    packet_geom = vertices;
+    packet_geom_count = count;
+}
+
+/* the projected vertices of the polygon at `words` (x, y, depth each), or
+ * NULL: it is drawn as before */
+static const float* PolygonGeometry(const u_long* words, int count, int stride) {
+    static bool sync_mode_checked, sync_mode;
+    static float local[12];
+    if (geom_screen_aligned || geom_fb_sampling) {
+        return NULL;
+    }
+    if (packet_geom_at) {
+        return words == packet_geom_at && (int)packet_geom_count == count ? packet_geom : NULL;
+    }
+    if (!sync_mode_checked) {
+        /* without the GPU thread the packets are the game's own, as on PC */
+        sync_mode = !Vita_GpuThreadOnRenderThread();
+        sync_mode_checked = true;
+    }
+    if (!geom_callback || !sync_mode) {
+        return NULL;
+    }
+    for (int k = 0; k < count; ++k) {
+        PsyzProjectedVertex p;
+        if (!geom_callback(words + 1 + k * stride, &p) || !(p.depth >= 1.0f) ||
+            !isfinite(p.depth) || !isfinite(p.x) || !isfinite(p.y)) {
+            return NULL;
+        }
+        local[3 * k] = p.x;
+        local[3 * k + 1] = p.y;
+        local[3 * k + 2] = p.depth;
+    }
+    return local;
+}
+
+/* a projected polygon: its vertices at their float positions (same mapping
+ * as MakeVertex) and/or w = depth over the polygon's largest depth for the
+ * texture coordinates. raw_x and raw_y keep the packet's, for the PS1 GPU's
+ * size limit. */
+static void ApplyGeometry(PrimVertex* v, int count, const float* g, bool textured) {
+    if (geom_precision && (geom_debug & 1)) {
+        float grid = GridScale();
+        bool transform = !frame_transform_bypass && frame_scale_x != 1.0f;
+        for (int i = 0; i < count; ++i) {
+            float x = g[3 * i] * grid + draw_offset.x;
+            if (transform) {
+                x = frame_centre_x + (x - frame_centre_x) * frame_scale_x;
+            }
+            v[i].x = x;
+            v[i].y = g[3 * i + 1] + (float)draw_offset.y;
+            stats.precise_shift +=
+                fabsf(g[3 * i] - (float)v[i].raw_x) + fabsf(g[3 * i + 1] - (float)v[i].raw_y);
+        }
+        stats.precise_vertices += (unsigned)count;
+    }
+    if (textured && UseWPrograms()) {
+        float far = g[2], inverse;
+        for (int i = 1; i < count; ++i) {
+            far = SDL_max(far, g[3 * i + 2]);
+        }
+        inverse = 1.0f / far;
+        for (int i = 0; i < count; ++i) {
+            v[i].w = g[3 * i + 2] * inverse;
+        }
+    }
+    stats.projected++;
+}
+
 static int DrawPrimitive(u_long* words, int max_len) {
     int code = (int)(words[0] >> 24);
     bool textured = (code & 0x04) != 0;
@@ -2488,8 +2731,13 @@ static int DrawPrimitive(u_long* words, int max_len) {
         PrimVertex v[4];
         uint16_t clut = 0, tpage = cur_tpage;
         uint32_t color = words[0];
+        const float* geometry = NULL;
         if (max_len < required) {
             return max_len;
+        }
+        stats.polygons++;
+        if ((geom_precision && (geom_debug & 1)) || (textured && UseWPrograms())) {
+            geometry = PolygonGeometry(words, count, 1 + textured + gouraud);
         }
         for (int i = 0; i < count; ++i) {
             v[i] = MakeVertex(words[at++], color);
@@ -2506,6 +2754,9 @@ static int DrawPrimitive(u_long* words, int max_len) {
             if (gouraud && i + 1 < count) {
                 color = words[at++];
             }
+        }
+        if (geometry) {
+            ApplyGeometry(v, count, geometry, textured);
         }
         EmitTriangles(v, count, textured, raw, semi, gouraud, tpage, clut);
         return at;
@@ -3806,11 +4057,54 @@ static unsigned char* CaptureNow(int which, int* w, int* h) {
 
 /* ===== RE:INTEGRAL renderer options ===== */
 
-int Psyz_GpuConfigureGeometry(PsyzGeometryCallback callback, int textures, int precision,
-                              int depth) {
-    return callback || textures || precision || depth ? -1 : 0;
+/* --geometry-precision and --texture-correction (see geom_callback). The
+ * depth buffer (--depth-buffer) is not supported: refused, as the contract
+ * asks of backends without it. */
+typedef struct {
+    PsyzGeometryCallback callback;
+    bool textures, precision;
+    int* result;
+} GeometryConfig;
+
+static void ConfigureGeometry(void* arg) {
+    const GeometryConfig* c = arg;
+    /* the w programs once GXM runs (InitGxm loads them otherwise) */
+    if (c->textures && context && !LoadWPrograms()) {
+        *c->result = -1;
+        return;
+    }
+    FlushBatch();
+    geom_callback = c->callback;
+    geom_textures = c->textures;
+    geom_precision = c->precision;
+    *c->result = 0;
 }
 
+int Psyz_GpuConfigureGeometry(PsyzGeometryCallback callback, int textures, int precision,
+                              int depth) {
+    int result = -1;
+    GeometryConfig c = {callback, textures != 0, precision != 0, &result};
+    if (depth || ((textures || precision) && !callback)) {
+        return -1;
+    }
+    if (!textures && !precision) {
+        c.callback = NULL;
+    }
+    if (!Vita_GpuThreadCall(ConfigureGeometry, &c, sizeof(c), true)) {
+        ConfigureGeometry(&c);
+    }
+    if (result == 0) {
+        /* the lookup at DrawOTag, on the game thread (vita_gpu_thread.c) */
+        Vita_GpuThreadSetGeometry(c.callback);
+        if (c.callback) {
+            printf("[gpu] RE:INTEGRAL geometry:%s%s\n", c.precision ? " subpixel precision" : "",
+                   c.textures ? " perspective-correct textures" : "");
+        }
+    }
+    return result;
+}
+
+/* the depth lifetime of a frame: nothing without a depth buffer */
 void Psyz_GpuResetGeometryDepth(void) {}
 
 static void FrameTransformOnGpuThread(void* arg) {
@@ -3845,13 +4139,36 @@ int Psyz_GpuSetFrameTransform(unsigned numerator, unsigned denominator, int cent
     return 0;
 }
 
-int Psyz_GpuSetFramebufferSampling(int enabled) {
-    return enabled == 0 || enabled == 1 ? 0 : -1;
+/* RE:INTEGRAL's channel state (mgs_video.c): it changes nothing else in this
+ * renderer, but the projected geometry follows it, in draw order (set by
+ * the game thread at the frame's start and end, by its F3 command in the
+ * table) */
+static void ChannelStateOnGpuThread(void* arg) {
+    const int* a = arg;
+    if (a[0]) {
+        geom_fb_sampling = a[1] != 0;
+    } else {
+        geom_screen_aligned = a[1] != 0;
+    }
 }
 
-int Psyz_GpuSetTextureAlignment(int screen_aligned) {
-    return screen_aligned == 0 || screen_aligned == 1 ? 0 : -1;
+static int SetChannelState(int which, int value) {
+    int a[2] = {which, value};
+    if (value != 0 && value != 1) {
+        return -1;
+    }
+    if (!geom_callback) {
+        return 0; /* only the projected geometry reads it */
+    }
+    if (!Vita_GpuThreadCall(ChannelStateOnGpuThread, a, sizeof(a), false)) {
+        ChannelStateOnGpuThread(a);
+    }
+    return 0;
 }
+
+int Psyz_GpuSetFramebufferSampling(int enabled) { return SetChannelState(1, enabled); }
+
+int Psyz_GpuSetTextureAlignment(int screen_aligned) { return SetChannelState(0, screen_aligned); }
 
 unsigned Psyz_VideoGetInternalResolution(void) {
     return context ? scale : requested_scale;
@@ -4179,6 +4496,17 @@ void Vita_RenderCommand(const char* cmd) {
         war_mode = atoi(cmd + 8);
         printf("[gpu] draws over texels sampled from fb end the scene: %s\n",
                war_mode == 0 ? "never" : war_mode == 1 ? "unless they sample fb too" : "always");
+    } else if (strncmp(cmd, "geometry", 8) == 0) {
+        /* A/B tests of RE:INTEGRAL's projected geometry (bits: see geom_debug) */
+        extern volatile int vita_geometry_lookups, vita_geometry_profile;
+        extern int vita_geometry_thin_faces;
+        FlushBatch();
+        geom_debug = atoi(cmd + 8);
+        vita_geometry_lookups = !(geom_debug & 4);
+        vita_geometry_profile = (geom_debug & 8) != 0;
+        vita_geometry_thin_faces = (geom_debug & 16) != 0;
+        printf("[gpu] projected geometry: precision %s, texture correction %s\n",
+               geom_precision && (geom_debug & 1) ? "on" : "off", UseWPrograms() ? "on" : "off");
     } else if (strncmp(cmd, "fbpoly", 6) == 0) {
         fb_polygon_feedback = atoi(cmd + 6);
         printf("[gpu] polygons sampling fb end the scene for %s\n",
@@ -4254,6 +4582,16 @@ void Vita_RenderStatsReport(unsigned frames) {
     }
     printf("[gpu] texel footprints: %u opaque primitives per frame\n",
            stats.footprint_opaque / frames);
+    if (geom_callback) {
+        extern uint64_t Vita_GpuThreadTakeGeometryTime(void);
+        printf("[gpu] projected geometry: %u of %u polygons per frame (precision %s, mean "
+               "vertex shift %.3f px; textures %s); lookups at DrawOTag %.2f ms per frame\n",
+               stats.projected / frames, stats.polygons / frames,
+               geom_precision && (geom_debug & 1) ? "on" : "off",
+               stats.precise_vertices ? stats.precise_shift / stats.precise_vertices : 0.0,
+               UseWPrograms() ? "corrected" : "affine",
+               Vita_GpuThreadTakeGeometryTime() / 1000.0 / frames);
+    }
     extent_scenes = extent_inside = 0;
     extent_xmax = extent_ymax = -1;
     {

@@ -1074,7 +1074,7 @@ index 628d3b04f774192c5cc7628ab539f53763a3a32d..d3c280542069afcefd0407ceaba02c0b
          if (GCL_GetOption(options[i]))
          {
 diff --git a/source/libdg/trans.c b/source/libdg/trans.c
-index e71e1af7c2642164da59d9c4ef01a8efc2f78d48..36b7f2b7e9056a909fbdfbc064431d8497f8cbb3 100644
+index e71e1af7c2642164da59d9c4ef01a8efc2f78d48..ff4de54e9ac4bc6057f6a6456a96c00e9e86c36f 100644
 --- a/source/libdg/trans.c
 +++ b/source/libdg/trans.c
 @@ -91,7 +91,8 @@ STATIC unsigned int DG_WriteObjVerticesIndirect( unsigned int vidx, POLY_GT4 *pa
@@ -1087,6 +1087,41 @@ index e71e1af7c2642164da59d9c4ef01a8efc2f78d48..36b7f2b7e9056a909fbdfbc064431d84
          a3 = a3 + 8;
      }
  
+@@ -176,16 +177,14 @@ STATIC POLY_GT4 *DG_WriteObjVertices( unsigned int *vindices, POLY_GT4 *packs, i
+ 
+         gte_stopz((int *)(SCRPAD_ADDR + 0x1f8));
+         gte_stsxy3_gt3(&packs->tag);
+-#ifdef MGS_NATIVE
+-        MgsTextureCorrectionCopy(&packs->x0, n0);
+-        MgsTextureCorrectionCopy(&packs->x1, n1);
+-        MgsTextureCorrectionCopy(&packs->x2, n2);
+-        MgsTextureCorrectionCopy(&packs->x3, n3);
+-#endif
+ 
+         area = *(int *)(scrpad_addr + 0x1f8);
+ #ifdef MGS_NATIVE
+-        const void *xy[4] = {&packs->x0, &packs->x1, &packs->x2, &packs->x3};
++        /* Vita: the area from the scratchpad words the packet was just given
++         * (the same values), and the packet's projected geometry copied only
++         * for a face that is drawn: about 60% of the faces written are culled
++         * here, their copies cost the Vita's game thread milliseconds */
++        const void *xy[4] = {n0, n1, n2, n3};
+         area = MgsTextureCorrectionArea(xy, area);
+ #endif
+ 
+@@ -204,6 +203,12 @@ STATIC POLY_GT4 *DG_WriteObjVertices( unsigned int *vindices, POLY_GT4 *packs, i
+         }
+ 
+         uVar7 |= (((int) (n0[0x80] + n3[0x80])) / 2) & 0xffff;
++#ifdef MGS_NATIVE
++        MgsTextureCorrectionCopy(&packs->x0, n0);
++        MgsTextureCorrectionCopy(&packs->x1, n1);
++        MgsTextureCorrectionCopy(&packs->x2, n2);
++        MgsTextureCorrectionCopy(&packs->x3, n3);
++#endif
+     }
+ 
+     return packs;
 diff --git a/source/menu/datasave.c b/source/menu/datasave.c
 index aa57dacd84d6308415ead80cc401ce34bae05c63..f608f35c9204c34e764be5de6de4410710d4597c 100644
 --- a/source/menu/datasave.c

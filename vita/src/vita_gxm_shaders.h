@@ -32,131 +32,159 @@ static const char psx_v_cg[] =
     "    vTwin = aTwin;\n"
     "}\n";
 
+/* ===== perspective-correct textures (--texture-correction) =====
+ *
+ * The "_w" programs replace the others while the option is on. A model
+ * polygon's vertices carry w, their camera-space depth (scaled by the
+ * polygon's largest, which leaves the ratios unchanged), and the clip-space
+ * position is multiplied by it: the rasterised position stays the same and
+ * the GPU, which interpolates every varying in perspective, then corrects the
+ * texture coordinates. Vertex colours stay affine as on the PS1 (and in
+ * RE:INTEGRAL's modern renderer): the vertex program outputs colour * w with
+ * w in vColor.a, and the textured fragment programs divide by it. Every
+ * other primitive has w = 1, which leaves it as before. */
+static const char psx_v_w_cg[] =
+    "void main(float4 aPosUV, float4 aColor, float2 aExtra, float4 aTwin, float aW,\n"
+    "    out float4 oPosition : POSITION,\n"
+    "    out float4 vColor : TEXCOORD0,\n"
+    "    out float4 vTex : TEXCOORD1,\n"
+    "    out float4 vTwin : TEXCOORD2)\n"
+    "{\n"
+    "    oPosition = float4((aPosUV.x * (1.0 / 512.0) - 1.0) * aW,\n"
+    "                       (aPosUV.y * (1.0 / 256.0) - 1.0) * aW, 0.5 * aW, aW);\n"
+    "    vColor = float4(aColor.rgb * aW, aW);\n"
+    "    vTex = float4(aPosUV.z, aPosUV.w, aExtra.x, aExtra.y);\n"
+    "    vTwin = aTwin;\n"
+    "}\n";
+
 /* flags (vTex.w): bits 0-8 texture page, 0x400 semi-transparent, 0x800 raw
  * texture, 0x1000 dither, 0x2000 untextured, 0x4000 VRAM copy, 0x8000 fill */
 /* VRAM words: the profile has no integer fetch, and a U16 texture comes back
  * through half precision (0x20BF read as 0x20C0). The same memory read as
  * ABGR1555 -- the PS1's own layout -- returns each 5-bit field exactly, and
  * the word is rebuilt from them. */
-static const char psx_f_cg[] =
-    "int VramWord(sampler2D vram, int x, int y)\n"
-    "{\n"
-    "    float2 uv = (float2(x & 1023, y & 511) + 0.5) * float2(1.0 / 1024.0, 1.0 / 512.0);\n"
-    "    float4 t = tex2D<float4>(vram, uv);\n"
-    "    int4 c = int4(floor(t * float4(31.0, 31.0, 31.0, 1.0) + 0.5));\n"
-    "    return c.x | (c.y << 5) | (c.z << 10) | (c.w << 15);\n"
+/* C8: the vertex colour in 0-255 (the "_w" variant divides out w) */
+#define PSX_F_SOURCE(C8) \
+    "int VramWord(sampler2D vram, int x, int y)\n" \
+    "{\n" \
+    "    float2 uv = (float2(x & 1023, y & 511) + 0.5) * float2(1.0 / 1024.0, 1.0 / 512.0);\n" \
+    "    float4 t = tex2D<float4>(vram, uv);\n" \
+    "    int4 c = int4(floor(t * float4(31.0, 31.0, 31.0, 1.0) + 0.5));\n" \
+    "    return c.x | (c.y << 5) | (c.z << 10) | (c.w << 15);\n" \
+    "}\n" \
+    "int3 Min31(int3 v)\n" \
+    "{\n" \
+    "    return int3(v.x < 31 ? v.x : 31, v.y < 31 ? v.y : 31, v.z < 31 ? v.z : 31);\n" \
+    "}\n" \
+    "int3 Max0(int3 v)\n" \
+    "{\n" \
+    "    return int3(v.x > 0 ? v.x : 0, v.y > 0 ? v.y : 0, v.z > 0 ? v.z : 0);\n" \
+    "}\n" \
+    "int3 Min255(int3 v)\n" \
+    "{\n" \
+    "    return int3(v.x < 255 ? v.x : 255, v.y < 255 ? v.y : 255, v.z < 255 ? v.z : 255);\n" \
+    "}\n" \
+    "__nativecolor void main(\n" \
+    "    float4 vColor : TEXCOORD0,\n" \
+    "    float4 vTex : TEXCOORD1,\n" \
+    "    float4 vTwin : TEXCOORD2,\n" \
+    "    uniform sampler2D vram,\n" \
+    "    uniform float4 uParams,\n" \
+    "    uniform float4 uClip,\n" \
+    "    __regformat unsigned char4 fragColor : FRAGCOLOR,\n" \
+    "    out __regformat unsigned char4 outColor : COLOR0)\n" \
+    "{\n" \
+    "    float px = (float)__pixel_x();\n" \
+    "    float py = (float)__pixel_y();\n" \
+    "    if (px < uClip.x || py < uClip.y || px >= uClip.z || py >= uClip.w)\n" \
+    "        discard;\n" \
+    "    int flags = (int)floor(vTex.w + 0.5);\n" \
+    "    int clut = (int)floor(vTex.z + 0.5);\n" \
+    "    int tpage = flags & 511;\n" \
+    "    int abr = (tpage >> 5) & 3;\n" \
+    "    bool semi = (flags & 1024) != 0;\n" \
+    "    bool raw = (flags & 2048) != 0;\n" \
+    "    bool dither = (flags & 4096) != 0;\n" \
+    "    bool untextured = (flags & 8192) != 0;\n" \
+    "    bool copy = (flags & 16384) != 0;\n" \
+    "    bool fill = (flags & 32768) != 0;\n" \
+    "    int3 c8 = int3(floor(" C8 " + 0.5));\n" \
+    "    if (fill) {\n" \
+    "        int3 f5 = c8 >> 3;\n" \
+    "        outColor = unsigned char4(int4((f5 << 3) | (f5 >> 2), 0));\n" \
+    "        return;\n" \
+    "    }\n" \
+    "    if (uParams.y > 0.5 && fragColor.a >= 128)\n" \
+    "        discard;\n" \
+    "    int word = 0;\n" \
+    "    if (copy) {\n" \
+    "        if (uParams.w > 0.5) {\n" \
+    "            float2 duv = (floor(vTex.xy) + 0.5) * float2(1.0 / 1024.0, 1.0 / 512.0);\n" \
+    "            float4 dt = tex2D<float4>(vram, duv);\n" \
+    "            outColor = unsigned char4(int4(floor(dt * float4(31.0, 31.0, 31.0, 1.0) + 0.5)));\n" \
+    "            return;\n" \
+    "        }\n" \
+    "        word = VramWord(vram, (int)floor(vTex.x), (int)floor(vTex.y));\n" \
+    "    } else if (!untextured) {\n" \
+    "        int u = ((int)floor(vTex.x + 0.0009765625)) & 255;\n" \
+    "        int v = ((int)floor(vTex.y + 0.0009765625)) & 255;\n" \
+    "        u = (u & (int)floor(vTwin.x + 0.5)) | (int)floor(vTwin.z + 0.5);\n" \
+    "        v = (v & (int)floor(vTwin.y + 0.5)) | (int)floor(vTwin.w + 0.5);\n" \
+    "        int pagex = (tpage & 15) * 64;\n" \
+    "        int pagey = ((tpage >> 4) & 1) * 256;\n" \
+    "        int depth = (tpage >> 7) & 3;\n" \
+    "        int clutx = (clut & 63) * 16;\n" \
+    "        int cluty = (clut >> 6) & 511;\n" \
+    "        if (depth == 0) {\n" \
+    "            int halfword = VramWord(vram, pagex + (u >> 2), pagey + v);\n" \
+    "            int index = (halfword >> ((u & 3) * 4)) & 15;\n" \
+    "            word = VramWord(vram, clutx + index, cluty);\n" \
+    "        } else if (depth == 1) {\n" \
+    "            int halfword = VramWord(vram, pagex + (u >> 1), pagey + v);\n" \
+    "            int index = (halfword >> ((u & 1) * 8)) & 255;\n" \
+    "            word = VramWord(vram, clutx + index, cluty);\n" \
+    "        } else {\n" \
+    "            word = VramWord(vram, pagex + u, pagey + v);\n" \
+    "        }\n" \
+    "        if (word == 0)\n" \
+    "            discard;\n" \
+    "    }\n" \
+    "    int3 tex5 = int3(word & 31, (word >> 5) & 31, (word >> 10) & 31);\n" \
+    "    bool stp = (word & 32768) != 0;\n" \
+    "    int d = 0;\n" \
+    "    if (dither) {\n" \
+    "        int dx = ((int)floor(px / uParams.z)) & 3;\n" \
+    "        int dy = ((int)floor(py / uParams.z)) & 3;\n" \
+    "        int4 line = dy == 0 ? int4(-4, 0, -3, 1) : dy == 1 ? int4(2, -2, 3, -1)\n" \
+    "                  : dy == 2 ? int4(-3, 1, -4, 0) : int4(3, -1, 2, -2);\n" \
+    "        d = dx == 0 ? line.x : dx == 1 ? line.y : dx == 2 ? line.z : line.w;\n" \
+    "    }\n" \
+    "    int3 c5;\n" \
+    "    if (copy || (raw && !untextured)) {\n" \
+    "        c5 = tex5;\n" \
+    "    } else if (untextured) {\n" \
+    "        c5 = Min31(Max0((c8 + d) >> 3));\n" \
+    "    } else if (dither) {\n" \
+    "        c5 = Min31(Max0((Min255((tex5 * c8) >> 4) + d) >> 3));\n" \
+    "    } else {\n" \
+    "        c5 = Min31((tex5 * c8) >> 7);\n" \
+    "    }\n" \
+    "    if (semi && !copy && (untextured || stp)) {\n" \
+    "        int3 dst = int3(fragColor.rgb) >> 3;\n" \
+    "        if (abr == 0)\n" \
+    "            c5 = (dst + c5) >> 1;\n" \
+    "        else if (abr == 1)\n" \
+    "            c5 = Min31(dst + c5);\n" \
+    "        else if (abr == 2)\n" \
+    "            c5 = Max0(dst - c5);\n" \
+    "        else\n" \
+    "            c5 = Min31(dst + (c5 >> 2));\n" \
+    "    }\n" \
+    "    bool mask = uParams.x > 0.5 || (!untextured && stp);\n" \
+    "    outColor = unsigned char4(int4((c5 << 3) | (c5 >> 2), mask ? 255 : 0));\n" \
     "}\n"
-    "int3 Min31(int3 v)\n"
-    "{\n"
-    "    return int3(v.x < 31 ? v.x : 31, v.y < 31 ? v.y : 31, v.z < 31 ? v.z : 31);\n"
-    "}\n"
-    "int3 Max0(int3 v)\n"
-    "{\n"
-    "    return int3(v.x > 0 ? v.x : 0, v.y > 0 ? v.y : 0, v.z > 0 ? v.z : 0);\n"
-    "}\n"
-    "int3 Min255(int3 v)\n"
-    "{\n"
-    "    return int3(v.x < 255 ? v.x : 255, v.y < 255 ? v.y : 255, v.z < 255 ? v.z : 255);\n"
-    "}\n"
-    "__nativecolor void main(\n"
-    "    float4 vColor : TEXCOORD0,\n"
-    "    float4 vTex : TEXCOORD1,\n"
-    "    float4 vTwin : TEXCOORD2,\n"
-    "    uniform sampler2D vram,\n"
-    "    uniform float4 uParams,\n"
-    "    uniform float4 uClip,\n"
-    "    __regformat unsigned char4 fragColor : FRAGCOLOR,\n"
-    "    out __regformat unsigned char4 outColor : COLOR0)\n"
-    "{\n"
-    "    float px = (float)__pixel_x();\n"
-    "    float py = (float)__pixel_y();\n"
-    "    if (px < uClip.x || py < uClip.y || px >= uClip.z || py >= uClip.w)\n"
-    "        discard;\n"
-    "    int flags = (int)floor(vTex.w + 0.5);\n"
-    "    int clut = (int)floor(vTex.z + 0.5);\n"
-    "    int tpage = flags & 511;\n"
-    "    int abr = (tpage >> 5) & 3;\n"
-    "    bool semi = (flags & 1024) != 0;\n"
-    "    bool raw = (flags & 2048) != 0;\n"
-    "    bool dither = (flags & 4096) != 0;\n"
-    "    bool untextured = (flags & 8192) != 0;\n"
-    "    bool copy = (flags & 16384) != 0;\n"
-    "    bool fill = (flags & 32768) != 0;\n"
-    "    int3 c8 = int3(floor(vColor.rgb * 255.0 + 0.5));\n"
-    "    if (fill) {\n"
-    "        int3 f5 = c8 >> 3;\n"
-    "        outColor = unsigned char4(int4((f5 << 3) | (f5 >> 2), 0));\n"
-    "        return;\n"
-    "    }\n"
-    "    if (uParams.y > 0.5 && fragColor.a >= 128)\n"
-    "        discard;\n"
-    "    int word = 0;\n"
-    "    if (copy) {\n"
-    "        if (uParams.w > 0.5) {\n"
-    "            float2 duv = (floor(vTex.xy) + 0.5) * float2(1.0 / 1024.0, 1.0 / 512.0);\n"
-    "            float4 dt = tex2D<float4>(vram, duv);\n"
-    "            outColor = unsigned char4(int4(floor(dt * float4(31.0, 31.0, 31.0, 1.0) + 0.5)));\n"
-    "            return;\n"
-    "        }\n"
-    "        word = VramWord(vram, (int)floor(vTex.x), (int)floor(vTex.y));\n"
-    "    } else if (!untextured) {\n"
-    "        int u = ((int)floor(vTex.x + 0.0009765625)) & 255;\n"
-    "        int v = ((int)floor(vTex.y + 0.0009765625)) & 255;\n"
-    "        u = (u & (int)floor(vTwin.x + 0.5)) | (int)floor(vTwin.z + 0.5);\n"
-    "        v = (v & (int)floor(vTwin.y + 0.5)) | (int)floor(vTwin.w + 0.5);\n"
-    "        int pagex = (tpage & 15) * 64;\n"
-    "        int pagey = ((tpage >> 4) & 1) * 256;\n"
-    "        int depth = (tpage >> 7) & 3;\n"
-    "        int clutx = (clut & 63) * 16;\n"
-    "        int cluty = (clut >> 6) & 511;\n"
-    "        if (depth == 0) {\n"
-    "            int halfword = VramWord(vram, pagex + (u >> 2), pagey + v);\n"
-    "            int index = (halfword >> ((u & 3) * 4)) & 15;\n"
-    "            word = VramWord(vram, clutx + index, cluty);\n"
-    "        } else if (depth == 1) {\n"
-    "            int halfword = VramWord(vram, pagex + (u >> 1), pagey + v);\n"
-    "            int index = (halfword >> ((u & 1) * 8)) & 255;\n"
-    "            word = VramWord(vram, clutx + index, cluty);\n"
-    "        } else {\n"
-    "            word = VramWord(vram, pagex + u, pagey + v);\n"
-    "        }\n"
-    "        if (word == 0)\n"
-    "            discard;\n"
-    "    }\n"
-    "    int3 tex5 = int3(word & 31, (word >> 5) & 31, (word >> 10) & 31);\n"
-    "    bool stp = (word & 32768) != 0;\n"
-    "    int d = 0;\n"
-    "    if (dither) {\n"
-    "        int dx = ((int)floor(px / uParams.z)) & 3;\n"
-    "        int dy = ((int)floor(py / uParams.z)) & 3;\n"
-    "        int4 line = dy == 0 ? int4(-4, 0, -3, 1) : dy == 1 ? int4(2, -2, 3, -1)\n"
-    "                  : dy == 2 ? int4(-3, 1, -4, 0) : int4(3, -1, 2, -2);\n"
-    "        d = dx == 0 ? line.x : dx == 1 ? line.y : dx == 2 ? line.z : line.w;\n"
-    "    }\n"
-    "    int3 c5;\n"
-    "    if (copy || (raw && !untextured)) {\n"
-    "        c5 = tex5;\n"
-    "    } else if (untextured) {\n"
-    "        c5 = Min31(Max0((c8 + d) >> 3));\n"
-    "    } else if (dither) {\n"
-    "        c5 = Min31(Max0((Min255((tex5 * c8) >> 4) + d) >> 3));\n"
-    "    } else {\n"
-    "        c5 = Min31((tex5 * c8) >> 7);\n"
-    "    }\n"
-    "    if (semi && !copy && (untextured || stp)) {\n"
-    "        int3 dst = int3(fragColor.rgb) >> 3;\n"
-    "        if (abr == 0)\n"
-    "            c5 = (dst + c5) >> 1;\n"
-    "        else if (abr == 1)\n"
-    "            c5 = Min31(dst + c5);\n"
-    "        else if (abr == 2)\n"
-    "            c5 = Max0(dst - c5);\n"
-    "        else\n"
-    "            c5 = Min31(dst + (c5 >> 2));\n"
-    "    }\n"
-    "    bool mask = uParams.x > 0.5 || (!untextured && stp);\n"
-    "    outColor = unsigned char4(int4((c5 << 3) | (c5 >> 2), mask ? 255 : 0));\n"
-    "}\n";
+static const char psx_f_cg[] = PSX_F_SOURCE("vColor.rgb * 255.0");
+static const char psx_f_w_cg[] = PSX_F_SOURCE("vColor.rgb * (255.0 / vColor.a)");
 
 /* ===== fast path =====
  *
@@ -188,29 +216,51 @@ static const char fast_v_cg[] =
     "    vUV = aPosUV.zw;\n"
     "}\n";
 
+/* the same with w (see psx_v_w_cg) */
+static const char fast_v_w_cg[] =
+    "void main(float4 aPosUV, float4 aColor, float aW,\n"
+    "    out float4 oPosition : POSITION,\n"
+    "    out float4 vColor : TEXCOORD0,\n"
+    "    out float2 vUV : TEXCOORD1)\n"
+    "{\n"
+    "    oPosition = float4((aPosUV.x * (1.0 / 512.0) - 1.0) * aW,\n"
+    "                       (aPosUV.y * (1.0 / 256.0) - 1.0) * aW, 0.5 * aW, aW);\n"
+    "    vColor = float4(aColor.rgb * aW, aW);\n"
+    "    vUV = aPosUV.zw;\n"
+    "}\n";
+
+/* MOD, in the textured programs below: the modulation colour, vertex colour
+ * times uMode.x; the "_w" variants divide out w (see psx_v_w_cg) */
+#define MOD_AFFINE "vColor.rgb * uMode.x"
+#define MOD_W "vColor.rgb * (uMode.x / vColor.a)"
+
 /* textured, opaque, no mask test. Transparent texel: the PS1's 0x0000, i.e.
  * no STP bit and every 5-bit channel 0 -- below 8/255 in 8 bits, which also
  * covers texels sampled from fb itself (24-bit colour). */
-static const char tex_f_cg[] =
-    "float4 main(float4 vColor : TEXCOORD0, float2 vUV : TEXCOORD1,\n"
-    "    uniform sampler2D tex, uniform float4 uMode) : COLOR\n"
-    "{\n"
-    "    float4 t = tex2D(tex, vUV);\n"
-    "    if (t.a < 0.5 && max(max(t.r, t.g), t.b) < (7.5 / 255.0))\n"
-    "        discard;\n"
-    "    return float4(min(t.rgb * vColor.rgb * uMode.x, 1.0), max(t.a, uMode.y));\n"
-    "}\n";
+#define TEX_F_SOURCE(MOD) \
+    "float4 main(float4 vColor : TEXCOORD0, float2 vUV : TEXCOORD1,\n" \
+    "    uniform sampler2D tex, uniform float4 uMode) : COLOR\n" \
+    "{\n" \
+    "    float4 t = tex2D(tex, vUV);\n" \
+    "    if (t.a < 0.5 && max(max(t.r, t.g), t.b) < (7.5 / 255.0))\n" \
+    "        discard;\n" \
+    "    return float4(min(t.rgb * " MOD ", 1.0), max(t.a, uMode.y));\n" \
+    "}\n"
+static const char tex_f_cg[] = TEX_F_SOURCE(MOD_AFFINE);
+static const char tex_f_w_cg[] = TEX_F_SOURCE(MOD_W);
 
 /* textured and opaque: for paletted textures whose CLUT holds no 0x0000
  * word, no texel can be transparent; without discard the GPU removes hidden
  * fragments before shading them */
-static const char tex_opaque_f_cg[] =
-    "float4 main(float4 vColor : TEXCOORD0, float2 vUV : TEXCOORD1,\n"
-    "    uniform sampler2D tex, uniform float4 uMode) : COLOR\n"
-    "{\n"
-    "    float4 t = tex2D(tex, vUV);\n"
-    "    return float4(min(t.rgb * vColor.rgb * uMode.x, 1.0), max(t.a, uMode.y));\n"
-    "}\n";
+#define TEX_OPAQUE_F_SOURCE(MOD) \
+    "float4 main(float4 vColor : TEXCOORD0, float2 vUV : TEXCOORD1,\n" \
+    "    uniform sampler2D tex, uniform float4 uMode) : COLOR\n" \
+    "{\n" \
+    "    float4 t = tex2D(tex, vUV);\n" \
+    "    return float4(min(t.rgb * " MOD ", 1.0), max(t.a, uMode.y));\n" \
+    "}\n"
+static const char tex_opaque_f_cg[] = TEX_OPAQUE_F_SOURCE(MOD_AFFINE);
+static const char tex_opaque_f_w_cg[] = TEX_OPAQUE_F_SOURCE(MOD_W);
 
 /* textured, semi-transparent and/or mask test: programmable blending, the
  * blend applying to STP texels only. A transparent texel or a masked pixel
@@ -218,23 +268,25 @@ static const char tex_opaque_f_cg[] =
  * without making the primitive punch-through (measured neutral to slightly
  * faster with "abtest 7" on 2026-12-10; the same trick on opaque textured
  * primitives made them slower: translucent costs more than punch-through) */
-static const char tex_native_f_cg[] =
-    "__nativecolor void main(float4 vColor : TEXCOORD0, float2 vUV : TEXCOORD1,\n"
-    "    uniform sampler2D tex, uniform float4 uMode, uniform float4 uBlend,\n"
-    "    __regformat unsigned char4 fragColor : FRAGCOLOR,\n"
-    "    out __regformat unsigned char4 outColor : COLOR0)\n"
-    "{\n"
-    "    float4 t = tex2D(tex, vUV);\n"
-    "    float4 dst = float4(fragColor) * (1.0 / 255.0);\n"
-    "    float3 c = min(t.rgb * vColor.rgb * uMode.x, 1.0);\n"
-    "    if (t.a > 0.5)\n"
-    "        c = saturate(dst.rgb * uBlend.x + c * uBlend.y);\n"
-    "    float4 o = float4(c, max(t.a, uMode.y));\n"
-    "    if ((t.a < 0.5 && max(max(t.r, t.g), t.b) < (7.5 / 255.0)) || dst.a > uMode.z)\n"
-    "        outColor = fragColor;\n"
-    "    else\n"
-    "        outColor = unsigned char4(int4(floor(o * 255.0 + 0.5)));\n"
-    "}\n";
+#define TEX_NATIVE_F_SOURCE(MOD) \
+    "__nativecolor void main(float4 vColor : TEXCOORD0, float2 vUV : TEXCOORD1,\n" \
+    "    uniform sampler2D tex, uniform float4 uMode, uniform float4 uBlend,\n" \
+    "    __regformat unsigned char4 fragColor : FRAGCOLOR,\n" \
+    "    out __regformat unsigned char4 outColor : COLOR0)\n" \
+    "{\n" \
+    "    float4 t = tex2D(tex, vUV);\n" \
+    "    float4 dst = float4(fragColor) * (1.0 / 255.0);\n" \
+    "    float3 c = min(t.rgb * " MOD ", 1.0);\n" \
+    "    if (t.a > 0.5)\n" \
+    "        c = saturate(dst.rgb * uBlend.x + c * uBlend.y);\n" \
+    "    float4 o = float4(c, max(t.a, uMode.y));\n" \
+    "    if ((t.a < 0.5 && max(max(t.r, t.g), t.b) < (7.5 / 255.0)) || dst.a > uMode.z)\n" \
+    "        outColor = fragColor;\n" \
+    "    else\n" \
+    "        outColor = unsigned char4(int4(floor(o * 255.0 + 0.5)));\n" \
+    "}\n"
+static const char tex_native_f_cg[] = TEX_NATIVE_F_SOURCE(MOD_AFFINE);
+static const char tex_native_f_w_cg[] = TEX_NATIVE_F_SOURCE(MOD_W);
 
 /* untextured (flat or gouraud), opaque, no mask test; also VRAM fills */
 static const char flat_f_cg[] =

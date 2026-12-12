@@ -14,6 +14,14 @@
 # --widescreen --resolution 960x544   native 16:9 (the menu's default)
 # --resolution 960x720                original 4:3 (without --widescreen)
 # --vita-scale2            2x internal rendering instead of 3x
+# --geometry-precision     models drawn at their exact screen positions, without the
+#                          PS1's polygon jitter (RE:INTEGRAL's subpixel geometry)
+# --texture-correction     perspective-correct textures on models, without the PS1's
+#                          texture warping
+# --vita-geometry-thin-faces  with --geometry-precision: also draw the faces that
+#                          collapse to a line in whole pixels, as RE:INTEGRAL does on PC
+#                          (the PS1 culls them): no notch on silhouettes, but up to
+#                          5 fps less in the heaviest scenes at 3x
 # --vita-no-gpu-thread     the PS1 GPU queue on the game's core (no render thread)
 # --vita-audio-sync        reverb and final mixing on the game's core
 # --vita-audio-short       46 ms of queued sound instead of 81 (dropouts possible)

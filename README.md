@@ -25,6 +25,8 @@ kept in [README.upstream.md](README.upstream.md).
 - L2/R2 on the front touch screen, or on the rear touchpad
 - An options menu started from the LiveArea
 - An experimental third-person camera
+- Optional precise geometry, as PGXP does in PS1 emulators: models without the
+  PS1's polygon jitter and texture warping (see [Precise geometry](#precise-geometry))
 
 ## Requirements
 
@@ -67,16 +69,46 @@ in `ux0:data/mgs/` stay.
 ## Options
 
 With the game closed, the **Options** item at the bottom of the LiveArea opens
-the options menu: aspect ratio, internal resolution, render thread, sound
-mixing and latency, L2/R2 placement and the camera. The choices are saved to
-`ux0:data/mgs/args.txt`, which also accepts RE:INTEGRAL's command-line options;
-[vita/args.example.txt](vita/args.example.txt) lists them all.
+the options menu: aspect ratio, internal resolution, precise geometry, render
+thread, sound mixing and latency, L2/R2 placement and the camera. The choices
+are saved to `ux0:data/mgs/args.txt`, which also accepts RE:INTEGRAL's
+command-line options; [vita/args.example.txt](vita/args.example.txt) lists
+them all.
 
 The **Continue** item, beside the LiveArea's gate, starts the game at the last
 save used, loaded or written (before any, the newest save on the card),
 without the title screen. It shows only when there is a save to continue: the
 game updates its LiveArea when it starts and after each save. The options
 menu has it too (Square).
+
+### Precise geometry
+
+The PS1 snaps every vertex to a whole pixel and lays textures out linearly
+across each polygon on screen: models shake as they or the camera move, and
+textures bend on large polygons seen at an angle. RE:INTEGRAL records, for
+each vertex of a model polygon, its exact position on screen and its depth,
+for its modern PC renderer. The Vita port uses them too, through two entries
+of the options menu (off by default) or their options in `args.txt`:
+
+- **Subpixel geometry** (`--geometry-precision`): models are drawn at their
+  exact positions on screen, without the polygon jitter.
+- **Perspective-correct textures** (`--texture-correction`): the textures of
+  models follow the perspective; vertex colours are interpolated as on the PS1.
+
+They apply to the models the game projects (characters, scenery, objects). The
+HUD, 2D effects and screen effects are drawn as before. RE:INTEGRAL's third
+option, `--depth-buffer`, is not supported.
+
+With subpixel geometry, faces that collapse to a line in whole pixels stay
+culled, as on the PS1. RE:INTEGRAL's PC renderer draws them; on the Vita they
+cost about 5 frames per second at the heliport at 3x. Without them, a
+silhouette can show a notch of a few pixels. `--vita-geometry-thin-faces`
+draws them as RE:INTEGRAL does.
+
+Measured on a PCH-1000 at 3x in 16:9, third-person camera: at the dock, 60
+frames per second with or without the options; at the heliport, the heaviest
+view tested, 59.9 without them and 59.7 to 59.8 with both (now and then a
+dropped frame).
 
 ## Languages
 

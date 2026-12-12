@@ -387,6 +387,12 @@ static int HostMain(void) {
     if (HasArg("--vita-stealth")) {
         vita_stealth = 1;
     }
+    if (HasArg("--vita-geometry-thin-faces")) {
+        /* --geometry-precision: draw the faces that collapse to a line in
+         * whole pixels, as RE:INTEGRAL does (vita_texture_correction.c) */
+        extern int vita_geometry_thin_faces;
+        vita_geometry_thin_faces = 1;
+    }
     if (HasArg("--vita-test-stealth-only")) {
         vita_test_stealth_only = 1;
     }

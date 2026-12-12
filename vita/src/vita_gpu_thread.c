@@ -19,6 +19,12 @@
  *    and the logic may rewrite the packets meanwhile: answering a Codec call
  *    remakes and refills packet memory (GV_SetPacketTempMemory), a primitive
  *    zeroed under the walk gave a null link and a crash (2026-12-10).
+ *    RE:INTEGRAL's projected geometry (--geometry-precision,
+ *    --texture-correction) is looked up at the same time: the game's table
+ *    is keyed by the address of each vertex's XY word in its packet memory,
+ *    which this thread never sees, and it is rebuilt for the next frame
+ *    while this thread draws. Each copied polygon packet carries the float
+ *    X, Y and camera depth of its vertices when the game has them.
  *  - DrawPrim's words, GP1 commands, renderer calls (frame transform,
  *    presentation, debug commands) as closures with copied arguments.
  *  - the presentation of each VSync(0); the game may be one frame ahead.
@@ -30,6 +36,7 @@
 
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/threadmgr/lw_cond.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +59,10 @@ extern bool InitPlatform(void);
 extern int Draw_PushPrim(u_long* packets, int max_len);
 extern void Psyz_GpuDisplayCommand(unsigned int cmd);
 extern void Psyz_GpuDispatchPackets(u_long* packets, int len);
+/* the GXM renderer: the geometry of the packet dispatched next (weak: the
+ * software renderer has none) */
+extern void Vita_RenderPacketGeometry(const void* packet, const float* vertices,
+                                      unsigned count) __attribute__((weak));
 
 enum { R_WRAP, R_ADDQUE, R_CWB, R_CTL, R_CALL, R_PRESENT, R_OT };
 
@@ -87,12 +98,16 @@ typedef struct {
 } CallRecord;
 
 /* a copied ordering table: after this struct, for each packet, its length in
- * words then its words */
+ * words (bits 0-23) then its words. Bits 24-26 of the length: the number of
+ * projected vertices that follow the words, 3 floats each (x, y, depth), for
+ * a packet that starts with a polygon the game has geometry for. */
 typedef struct {
     Header h;
     uint32_t words;
     uint32_t pad;
 } OtRecord;
+#define OT_LEN_MASK 0x00FFFFFFu
+#define OT_GEOM_SHIFT 24
 
 /* an ordering table node as PSY-Z lays it out (P_TAG with __psyz): a full
  * pointer to the next node (OT_END at the end), the packet's length in
@@ -146,9 +161,16 @@ static void Execute(Header* h) {
             sceKernelDelayThread(12000);
         }
         while (w < end) {
-            uint32_t len = *w++;
-            Psyz_GpuDispatchPackets((u_long*)w, (int)len);
-            w += len;
+            uint32_t len = *w & OT_LEN_MASK, count = *w >> OT_GEOM_SHIFT;
+            w++;
+            if (count) {
+                Vita_RenderPacketGeometry(w, (const float*)(w + len), count);
+                Psyz_GpuDispatchPackets((u_long*)w, (int)len);
+                Vita_RenderPacketGeometry(NULL, NULL, 0);
+            } else {
+                Psyz_GpuDispatchPackets((u_long*)w, (int)len);
+            }
+            w += len + 3 * count;
         }
         break;
     }
@@ -349,14 +371,78 @@ static void WaitPresents(uint32_t number) {
 /* a node the walk may follow: user memory is above 16 MiB on the Vita */
 static bool NodeValid(const OtNode* n) { return (uintptr_t)n >= 0x01000000u; }
 
+/* RE:INTEGRAL's projected geometry: its lookup (set by the renderer while an
+ * option is on), and what the size walk of a table found, for the copy walk:
+ * per node with geometry, the node's address, the vertex count, then x, y
+ * and depth per vertex */
+static PsyzGeometryCallback geometry_callback;
+static uint32_t* geom_scratch;
+static uint32_t geom_capacity; /* words */
+/* "geometry 4" (renderer debug command): no lookups, to time them */
+volatile int vita_geometry_lookups = 1;
+/* the size walks' time with lookups, microseconds (read by the stats report) */
+static uint64_t geom_lookup_us;
+
+void Vita_GpuThreadSetGeometry(PsyzGeometryCallback callback) { geometry_callback = callback; }
+
+uint64_t Vita_GpuThreadTakeGeometryTime(void) {
+    return __atomic_exchange_n(&geom_lookup_us, 0, __ATOMIC_RELAXED);
+}
+
+static bool GeometryRoom(uint32_t used) {
+    uint32_t capacity, *grown;
+    if (geom_capacity - used >= 2 + 3 * 4) {
+        return true;
+    }
+    capacity = geom_capacity ? geom_capacity * 2 : 16384;
+    grown = realloc(geom_scratch, capacity * 4u);
+    if (!grown) {
+        return false; /* the rest of the table keeps its original geometry */
+    }
+    geom_scratch = grown;
+    geom_capacity = capacity;
+    return true;
+}
+
+/* the projected vertices of a packet that starts with a polygon (libdg gives
+ * each model face a node of its own), looked up by the address of each XY
+ * word in the game's packet, as RE:INTEGRAL's renderers do when a packet is
+ * submitted. 0 unless the game has every vertex: a polygon is projected
+ * whole or drawn as before. */
+static uint32_t PacketGeometry(const OtNode* n, float* out) {
+    uint32_t code = n->code[0] >> 24, count, stride;
+    if (code < 0x20 || code >= 0x40) {
+        return 0;
+    }
+    count = (code & 0x08) ? 4 : 3;
+    stride = 1 + ((code & 0x04) != 0) + ((code & 0x10) != 0);
+    if (n->len < 2 + (count - 1) * stride) {
+        return 0;
+    }
+    for (uint32_t k = 0; k < count; ++k) {
+        PsyzProjectedVertex v;
+        if (!geometry_callback(&n->code[1 + k * stride], &v) || !(v.depth >= 1.0f) ||
+            !isfinite(v.depth) || !isfinite(v.x) || !isfinite(v.y)) {
+            return 0;
+        }
+        out[3 * k] = v.x;
+        out[3 * k + 1] = v.y;
+        out[3 * k + 2] = v.depth;
+    }
+    return count;
+}
+
 /* DrawOTag: the table and its packets into the ring (two walks: the size,
  * then the copy). A broken link ends the frame there, as a PS1 GPU would stop
  * (and MGS then reset it) instead of reading address 0. */
 static void QueueOrderingTable(const OtNode* first) {
     static unsigned reports;
     const OtNode* n = first;
-    uint32_t words = 0, nodes = 0, size, advance, copied = 0, *out;
+    uint32_t words = 0, nodes = 0, size, advance, copied = 0, *out, geom_used = 0;
+    const uint32_t *g, *g_end;
     OtRecord* r;
+    bool lookups = geometry_callback && vita_geometry_lookups;
+    uint64_t t0 = lookups ? Vita_ProfileNow() : 0;
     for (;;) {
         if (!NodeValid(n) || ++nodes > OT_MAX_NODES || n->len > OT_MAX_PACKET) {
             if (reports++ < 8) {
@@ -366,12 +452,24 @@ static void QueueOrderingTable(const OtNode* first) {
             break;
         }
         if (n->len) {
-            words += 1 + n->len;
+            uint32_t count = 0;
+            if (lookups && GeometryRoom(geom_used)) {
+                count = PacketGeometry(n, (float*)(geom_scratch + geom_used + 2));
+                if (count) {
+                    geom_scratch[geom_used] = (uint32_t)(uintptr_t)n;
+                    geom_scratch[geom_used + 1] = count;
+                    geom_used += 2 + 3 * count;
+                }
+            }
+            words += 1 + n->len + 3 * count;
         }
         if (n->next == OT_END) {
             break;
         }
         n = (const OtNode*)n->next;
+    }
+    if (lookups) {
+        __atomic_fetch_add(&geom_lookup_us, Vita_ProfileNow() - t0, __ATOMIC_RELAXED);
     }
     size = ALIGN8(sizeof(OtRecord) + words * 4u);
     r = (OtRecord*)Reserve(size, &advance);
@@ -379,12 +477,20 @@ static void QueueOrderingTable(const OtNode* first) {
     r->h.type = R_OT;
     r->words = words;
     out = (uint32_t*)(r + 1);
+    g = geom_scratch;
+    g_end = geom_scratch + geom_used;
     for (n = first; copied < words; n = (const OtNode*)n->next) {
         if (n->len) {
-            *out++ = n->len;
+            uint32_t count = g < g_end && g[0] == (uint32_t)(uintptr_t)n ? g[1] : 0;
+            *out++ = n->len | count << OT_GEOM_SHIFT;
             memcpy(out, n->code, n->len * 4u);
             out += n->len;
-            copied += 1 + n->len;
+            if (count) {
+                memcpy(out, g + 2, count * 12u);
+                out += 3 * count;
+                g += 2 + 3 * count;
+            }
+            copied += 1 + n->len + 3 * count;
         }
     }
     Publish(advance, R_OT);
