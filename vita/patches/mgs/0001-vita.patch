@@ -1,3 +1,43 @@
+diff --git a/source/animal/zako11e/zk11ethink.c b/source/animal/zako11e/zk11ethink.c
+index bc157ba66e3cbacb6f7662fcc47a3fd9cb717806..75d1b9f1e54e7f9258fa459234d5a17c963699b6 100644
+--- a/source/animal/zako11e/zk11ethink.c
++++ b/source/animal/zako11e/zk11ethink.c
+@@ -127,6 +127,15 @@ int s11e_zk11ecom_800D8B04( ZakoWork *work )
+                 }
+ 
+                 addr2 = s11e_zk11ecom_800D9B60( work->target_map, ctrl->map->index );
++#ifdef MGS_NATIVE
++                if ( !GM_GetMap( work->target_map ) )
++                {
++                    /* not a loaded map: the PS1 read on through the null map (its
++                       address 8 is RAM), a crash here; the guard stays on his */
++                    work->field_BF0 = -1;
++                    return ctrl->rot.vy;
++                }
++#endif
+                 ctrl->map = GM_GetMap( work->target_map );
+                 zone = &ctrl->map->hzd->def->zones[ addr2 ];
+                 work->control.mov.vx = zone->x;
+diff --git a/source/animal/zako11f/override.c b/source/animal/zako11f/override.c
+index d67d70aee35ad39190a0b2f6a5a1a77b90d2adc1..b430af87dc595df7210cebc37cc2f42c18ac73a4 100644
+--- a/source/animal/zako11f/override.c
++++ b/source/animal/zako11f/override.c
+@@ -146,6 +146,15 @@ int s11i_zk11fcom_800CFB64( Zako11FWork *work )
+                 }
+ 
+                 addr2 = s11i_zk11fcom_800D0D34( work->target_map, control->map->index );
++#ifdef MGS_NATIVE
++                if ( !GM_GetMap( work->target_map ) )
++                {
++                    /* not a loaded map: the PS1 read on through the null map (its
++                       address 8 is RAM), a crash here; the guard stays on his */
++                    work->field_BF0 = -1;
++                    return control->rot.vy;
++                }
++#endif
+                 control->map = GM_GetMap( work->target_map );
+                 zone = &control->map->hzd->def->zones[ addr2 ];
+                 work->control.mov.vx = zone->x;
 diff --git a/source/chara/snake/sna_init.c b/source/chara/snake/sna_init.c
 index 61985eac1c46f9599a41b74e691665d6e9634b94..a1c7c43a44e258468a05a261e1433eb5d9478f8e 100644
 --- a/source/chara/snake/sna_init.c
@@ -2361,6 +2401,61 @@ index dde5679b54d20880384dacb41446472c67fcc8cc..d39425be6f15fd1e44962e2fdf142bc7
          param[0] = 0;
          CdControlB(CdlNop, param, result);
  
+diff --git a/source/overlays/s03d/animal/zako/think.c b/source/overlays/s03d/animal/zako/think.c
+index 2188cba2cb564aa7ed1ac754d4b0242560a19498..470313bcc782d6e2c025e214f77d74378ed5ee7e 100644
+--- a/source/overlays/s03d/animal/zako/think.c
++++ b/source/overlays/s03d/animal/zako/think.c
+@@ -153,6 +153,16 @@ int s03d_800D2DBC(Work *work)
+             }
+ 
+             addr2 = s03d_800D414C(work->field_B60, control->map->index);
++#ifdef MGS_NATIVE
++            if (!GM_GetMap(work->field_B60))
++            {
++                /* not a loaded map: the PS1 read on through the null map (its
++                   address 8 is RAM), a crash here; the guard stays on his */
++                work->field_B70 = -1;
++                work->field_B58 = -1;
++                return control->rot.vy;
++            }
++#endif
+             control->map = GM_GetMap(work->field_B60);
+ 
+             zone = &control->map->hzd->def->zones[addr2];
+diff --git a/source/overlays/s03d/animal/zako/zako.c b/source/overlays/s03d/animal/zako/zako.c
+index f82af10c162686ed1985e6c5a35f9c43d690cf4e..d0bf3104f4551a0b5672c7eb05cc8e1438a9ed87 100644
+--- a/source/overlays/s03d/animal/zako/zako.c
++++ b/source/overlays/s03d/animal/zako/zako.c
+@@ -659,6 +659,9 @@ void s03d_800CDB5C(Work *work)
+     control->mov.vy = zone->y + 1000;
+     control->mov.vz = zone->z;
+     if (work->param.fAF8 == 2) control->mov.vz += 500;
++#ifdef MGS_NATIVE
++    if (GM_GetMap(work->field_B54)) /* not loaded: his map kept, see think.c */
++#endif
+     control->map = GM_GetMap(work->field_B54);
+     work->field_AC8 = work->field_ACA = work->field_ACC = work->field_ACE = 0;
+     work->field_AD0 = 0;
+diff --git a/source/overlays/s10a/animal/zako10/think.c b/source/overlays/s10a/animal/zako10/think.c
+index d7aa8a151332c5504cb4530b522a7710111a6b27..dba4969bd6ab808b72c7a5a4a2fcfb591820c9c7 100644
+--- a/source/overlays/s10a/animal/zako10/think.c
++++ b/source/overlays/s10a/animal/zako10/think.c
+@@ -208,6 +208,15 @@ static int Navigate(Work *work)
+         return -1;
+     }
+     int next = Z10_FindRoute(work->target_map, work->control.map->index);
++#ifdef MGS_NATIVE
++    if (!GM_GetMap(work->target_map))
++    {
++        /* not a loaded map: the PS1 read on through the null map (its
++           address 8 is RAM), a crash here; the guard stays on his */
++        work->current_addr = work->last_addr = -1;
++        return work->control.rot.vy;
++    }
++#endif
+     work->control.map = GM_GetMap(work->target_map);
+     HZD_ZON *zone = HZD_GetZone(work->control.map->hzd, next);
+     work->control.mov.vx = zone->x;
 diff --git a/source/overlays/s14e/animal/zako14/override.c b/source/overlays/s14e/animal/zako14/override.c
 index 84f10ddaf72427b818a9abfd6757460f1c66fe04..e92ff74b22a2e5dd3297067357e915bea423b8bd 100644
 --- a/source/overlays/s14e/animal/zako14/override.c
@@ -2375,6 +2470,25 @@ index 84f10ddaf72427b818a9abfd6757460f1c66fe04..e92ff74b22a2e5dd3297067357e915be
  {
      MATRIX world;
  
+diff --git a/source/overlays/s14e/animal/zako14/think_native.c b/source/overlays/s14e/animal/zako14/think_native.c
+index ea32df628f85c34a72d0000088c34f334623f0f2..5f762b84c88f02f670c5f9760de46d3fd6a921d6 100644
+--- a/source/overlays/s14e/animal/zako14/think_native.c
++++ b/source/overlays/s14e/animal/zako14/think_native.c
+@@ -108,6 +108,14 @@ static int Navigate(Work *work)
+         else
+         {
+             route = ZAKO14FindRoute(work->target_map, work->control.map->index);
++            if (!GM_GetMap(work->target_map))
++            {
++                /* not a loaded map: the PS1 read on through the null map (its
++                   address 8 is RAM), a crash here; the guard stays on his */
++                work->current_addr = -1;
++                work->last_addr = -1;
++                return work->control.rot.vy;
++            }
+             work->control.map = GM_GetMap(work->target_map);
+             zone = &work->control.map->hzd->def->zones[route];
+             work->control.mov.vx = zone->x;
 diff --git a/source/takabe/wt_area.c b/source/takabe/wt_area.c
 index 546dc0fba87b56d71a70508868c096147e5c7e9b..a5d28cde8d35175bb677bdaba9b4fcb5557e3308 100644
 --- a/source/takabe/wt_area.c
