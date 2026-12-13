@@ -2127,6 +2127,63 @@ index 945c1c7b4b123abd260c74b701539a9796845a0f..a7aacc49c07ccc65b49b7ab740dc79ed
  }
  
  // Also see dword_8009E3E4, dword_8009E444.
+diff --git a/source/okajima/d_bloodr.c b/source/okajima/d_bloodr.c
+index 7e776afaec49c0a5ac312b27d168a833ed3070c7..268a9d61ceaef60f45e21385d776a3a78a525ba0 100644
+--- a/source/okajima/d_bloodr.c
++++ b/source/okajima/d_bloodr.c
+@@ -18,8 +18,28 @@ typedef struct _Work
+     char     unused[4];
+     int      time;
+     int      height;
++#ifdef __vita__
++    int      dist;   /* the squares' half side */
++#endif
+ } Work;
+ 
++#ifdef __vita__
++/* The squares are sorted by their first corner's depth (libdg/prim.c
++   _MakeXYZ), (-dist, +dist) from their middle: as the camera turns, that
++   corner comes up to 400 nearer than the middle, and the pool was drawn over
++   Snake lying on it, or up to 400 farther, behind the floor's tiles. All four
++   have the same corner the same way from their middle: one raise sorts each
++   by its middle, 200 farther (Snake's body over it, lying down). */
++#define POOL_BEHIND 200
++static void SortByMiddle(Work *work)
++{
++    MATRIX *eye = &DG_Chanl(0)->eye_inv; /* the world into the camera's frame */
++    int     corner = (eye->m[2][2] - eye->m[2][0]) * work->dist / 4096;
++
++    work->prim->raise = corner - POOL_BEHIND;
++}
++#endif
++
+ /*---------------------------------------------------------------------------*/
+ 
+ static void Die(Work *work)
+@@ -64,7 +84,13 @@ static void Act(Work *work)
+             DG_SetPos2(&work->pos[i], &work->rot);
+             DG_PutVector(vecs, &work->verts[i * 4], 4);
+         }
++#ifdef __vita__
++        work->dist = dist;
++#endif
+     }
++#ifdef __vita__
++    SortByMiddle(work);
++#endif
+ 
+     if (work->time < 200 && ++work->time == 100)
+     {
+@@ -151,6 +177,9 @@ static int InitPrim(Work *work)
+     if (prim == NULL) return -1;
+ 
+     prim->raise = 0;
++#ifdef __vita__
++    work->dist = 0; /* sorted by the middle from the next frame (SortByMiddle) */
++#endif
+ 
+     tex = DG_GetTexture(GV_StrCode("ketchap_grey"));
+     if (tex == NULL) return -1;
 diff --git a/source/onoda/abst/ab_ch.c b/source/onoda/abst/ab_ch.c
 index 131ae179491961609eddb83c479352e5a714f02e..fcff0acf0329e616d79d0bd10a2a09a72d02b513 100644
 --- a/source/onoda/abst/ab_ch.c
