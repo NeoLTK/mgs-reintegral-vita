@@ -10,21 +10,23 @@
  * which replaces the save in use, and the quick load loads that one
  * (vita_card.c): a load resumes at the last area entry, as from a Codec save.
  *
- * SETTINGS (Right, Cross or Circle) opens the settings that change in game:
- * the view, the third-person follow, the camera speed and height, the double
- * taps, the touch dead zone, where L2/R2 are, RE:INTEGRAL's precise geometry
- * (subpixel geometry and perspective-correct textures, set up again at once
- * by vita_texture_correction.c, and where its thin faces are drawn) and the
- * automatic save. Left, Right, Cross or
- * Circle change the one selected, Triangle comes back. They take effect at
- * once and are written to args.txt when the pause ends (vita_menu.c), as the
- * LiveArea's options menu writes them.
+ * SETTINGS (Right, Cross or Circle) opens the settings that change in game,
+ * on two pages. The camera and the controls: the view, the third-person
+ * follow, the camera speed and height, the double taps, the touch dead zone
+ * and where L2/R2 are. The picture and the save: RE:INTEGRAL's precise
+ * geometry (subpixel geometry and perspective-correct textures, set up again
+ * at once by vita_texture_correction.c, and where its thin faces are drawn)
+ * and the automatic save. Up and Down go round a page, L1 or R1 shows the
+ * other one; Left, Right, Cross or Circle change the setting selected,
+ * Triangle comes back. They take effect at once and are written to args.txt
+ * when the pause ends (vita_menu.c), as the LiveArea's options menu writes
+ * them.
  *
- * While the game reads the second controller port (Psycho Mantis), a last
- * row, CONTROLLER PORT, moves the controls to port 2 and back (Cross, Circle,
- * Left or Right): the PS1's controller plugged into the other port, which
- * RE:INTEGRAL does with F2 or L3+R3. They return to port 1 by themselves
- * once the game stops reading port 2.
+ * While the game reads the second controller port (Psycho Mantis), the first
+ * page ends with CONTROLLER PORT, which moves the controls to port 2 and back:
+ * the PS1's controller plugged into the other port, which RE:INTEGRAL does
+ * with F2 or L3+R3. It is not written to args.txt, and the controls return
+ * to port 1 by themselves once the game stops reading port 2.
  *
  * Right on the quick save or the quick load (a triangle marks them, as it
  * marks SETTINGS) opens a page listing the game's saves on a card, the one in
@@ -84,19 +86,15 @@ typedef struct {
     const char* names[5];
 } Row;
 
-/* the main page: the settings' page, then the actions; the controller's port
- * last, while the game reads the second one */
-enum { MAIN_SETTINGS, MAIN_QUICK_SAVE, MAIN_QUICK_LOAD, MAIN_TITLE, MAIN_PORT, MAIN_COUNT };
+/* the main page: the settings' page, then the actions */
+enum { MAIN_SETTINGS, MAIN_QUICK_SAVE, MAIN_QUICK_LOAD, MAIN_TITLE, MAIN_COUNT };
 static const char* const main_labels[MAIN_COUNT] = {"SETTINGS", "QUICK SAVE", "QUICK LOAD",
-                                                    "MAIN MENU", "CONTROLLER PORT"};
+                                                    "MAIN MENU"};
 
-static int SecondPortOpen(void) { return (GM_PlayerStatus & PLAYER_SECOND_AVAILABLE) != 0; }
-
-static int MainRows(void) { return SecondPortOpen() ? MAIN_COUNT : MAIN_PORT; }
-
-/* the settings' page; the precise geometry as set up (vita_texture_correction.c) */
-enum { SET_GEOMETRY = 7, SET_TEXTURES, SET_THIN_FACES, SET_AUTOSAVE, SET_COUNT };
-static int geometry_on, textures_on;
+/* the settings; the precise geometry as set up (vita_texture_correction.c),
+ * the controller's port as it is (see SET_PORT) */
+enum { SET_GEOMETRY = 7, SET_TEXTURES, SET_THIN_FACES, SET_AUTOSAVE, SET_PORT, SET_COUNT };
+static int geometry_on, textures_on, port_two;
 
 static Row settings[SET_COUNT] = {
     {"VIEW", &vita_camera_view, 0, 3, {"ORIGINAL", "NEAR", "FAR"}},
@@ -110,7 +108,33 @@ static Row settings[SET_COUNT] = {
     {"PERSPECTIVE TEXTURES", &textures_on, 0, 2, {"OFF", "ON"}},
     {"THIN FACES", &vita_geometry_thin_faces, 0, 4, {"OFF", "SNAKE", "SNAKE + NPC", "ALL"}},
     {"AUTO SAVE", &vita_autosave, 0, 2, {"OFF", "ON"}},
+    {"CONTROLLER PORT", &port_two, 0, 2, {"1", "2"}},
 };
+
+/* the settings' pages: the camera and the controls, then the picture and the
+ * save; the controller's port only while the game reads port 2 */
+#define SET_PAGES 2
+#define SET_PAGE_ROWS 8
+static const int set_page_rows[SET_PAGES][SET_PAGE_ROWS] = {
+    {0, 1, 2, 3, 4, 5, 6, SET_PORT},
+    {SET_GEOMETRY, SET_TEXTURES, SET_THIN_FACES, SET_AUTOSAVE},
+};
+static const int set_page_count[SET_PAGES] = {8, 4};
+static const char* const set_page_titles[SET_PAGES] = {"CAMERA AND CONTROLS", "PICTURE AND SAVE"};
+
+static int SecondPortOpen(void) { return (GM_PlayerStatus & PLAYER_SECOND_AVAILABLE) != 0; }
+
+/* the rows a settings' page shows now, as indices into settings; their count */
+static int SettingRows(int which, int* rows) {
+    int n = 0;
+    for (int i = 0; i < set_page_count[which]; ++i) {
+        int row = set_page_rows[which][i];
+        if (row != SET_PORT || SecondPortOpen()) {
+            rows[n++] = row;
+        }
+    }
+    return n;
+}
 
 /* the screen: "PAUSE" is at y 80 and the area's name centred on y 112
  * (menu/jimaku.c), in a 320x224 frame; the font's letters are 6 high */
@@ -121,13 +145,12 @@ static Row settings[SET_COUNT] = {
 #define VALUE_X 196
 #define MARK_X 300 /* the triangle of the rows that open a page */
 #define STATUS_FRAMES 90
-/* the settings' page, its 11 rows from TOP to above the hint (8 apart, the
- * other pages' 9 would reach it): its longest label, PERSPECTIVE TEXTURES
- * (171 pixels), ends 13 pixels before the values, the longest of which,
- * FRONT SCREEN (103), ends 7 pixels inside the frame */
+/* the settings' pages, laid out as the save pages (a title, then rows 9
+ * apart): the longest label, PERSPECTIVE TEXTURES (171 pixels), ends 13
+ * pixels before the values, the longest of which, FRONT SCREEN (103), ends 7
+ * pixels inside the frame */
 #define SET_LABEL_X 26
 #define SET_VALUE_X 210
-#define SET_LINE 8
 /* the pages */
 #define PAGE_X 44          /* a save's place */
 #define PAGE_TIME_X 212    /* its play time, or what was done */
@@ -175,7 +198,7 @@ static SceUInt64 repeat_at;
 /* the pages: which, the card shown and its saves */
 enum { PAGE_MAIN, PAGE_SAVE, PAGE_LOAD, PAGE_SETTINGS };
 static int page = PAGE_MAIN, card;
-static int setting; /* the row selected on the settings' page */
+static int setting, set_page; /* the setting selected (in settings), its page */
 static VitaCardSave saves[VITA_CARD_SAVES];
 static int save_count, free_blocks; /* save_count < 0: the card failed */
 static int cursor, scroll;          /* the page's selection, its first row shown */
@@ -714,16 +737,50 @@ static void DrawPage(void) {
 
 /* ===== the settings' page ===== */
 
+/* the controls to the other port (see SET_PORT) */
+static void SwitchPort(void) {
+    int port = !Psyz_PadsHostPort(0);
+    Psyz_PadsSetHostPortSwap(port);
+    printf("[pause] controller on port %d\n", port + 1);
+}
+
+/* the selected setting on the page shown, or the page's last row if it is
+ * not there any more (the controller's port, once the game stops reading
+ * port 2) */
+static int SettingAt(const int* rows, int n) {
+    int at = 0;
+    while (at < n && rows[at] != setting) {
+        ++at;
+    }
+    if (at == n) {
+        at = n - 1;
+        setting = rows[at];
+    }
+    return at;
+}
+
 static void OpenSettings(void) {
+    int rows[SET_PAGE_ROWS];
     Vita_GeometryGet(&textures_on, &geometry_on); /* as the game set it up */
     page = PAGE_SETTINGS;
     status = NULL;
+    /* the page of the setting selected last */
+    set_page = 0;
+    for (int p = 0; p < SET_PAGES; ++p) {
+        for (int i = 0, n = SettingRows(p, rows); i < n; ++i) {
+            set_page = rows[i] == setting ? p : set_page;
+        }
+    }
 }
 
 /* Left -1, Right, Cross or Circle +1 on the selected setting */
 static void ChangeSetting(int step) {
     Row* r = &settings[setting];
     int old = *r->value, index = old - r->base;
+    if (setting == SET_PORT) {
+        SwitchPort(); /* not a setting of args.txt */
+        return;
+    }
     if (setting == SET_AUTOSAVE) {
         /* as on the save page: turning it on may ask first */
         if (vita_autosave) {
@@ -748,14 +805,23 @@ static void ChangeSetting(int step) {
 }
 
 static void SettingsInput(int pressed) {
+    int rows[SET_PAGE_ROWS], n = SettingRows(set_page, rows), at = SettingAt(rows, n);
     if (pressed & KEY_BACK) {
         selected = MAIN_SETTINGS;
         page = PAGE_MAIN;
         status = NULL;
         return;
     }
+    if (pressed & KEY_CARD) {
+        /* L1 or R1: the other page, on the same line or its last */
+        set_page = (set_page + 1) % SET_PAGES;
+        n = SettingRows(set_page, rows);
+        setting = rows[at < n ? at : n - 1];
+        status = NULL;
+        return;
+    }
     if (pressed & (KEY_UP | KEY_DOWN)) {
-        setting = (setting + (pressed & KEY_UP ? SET_COUNT - 1 : 1)) % SET_COUNT;
+        setting = rows[(at + (pressed & KEY_UP ? n - 1 : 1)) % n];
     }
     if (pressed & KEY_LEFT) {
         ChangeSetting(-1);
@@ -765,37 +831,32 @@ static void SettingsInput(int pressed) {
 }
 
 static void DrawSettings(void) {
-    for (int i = 0; i < SET_COUNT; ++i) {
-        const Row* r = &settings[i];
-        int y = TOP + i * SET_LINE, on = i == setting, index = *r->value - r->base;
+    int rows[SET_PAGE_ROWS], n = SettingRows(set_page, rows);
+    char text[16];
+    port_two = Psyz_PadsHostPort(0);
+    SettingAt(rows, n);
+    Print(SET_LABEL_X, TOP, 200, 200, 200, set_page_titles[set_page]);
+    snprintf(text, sizeof(text), "PAGE %d OF %d", set_page + 1, SET_PAGES);
+    Print(SET_VALUE_X, TOP, 100, 160, 130, text);
+    for (int i = 0; i < n; ++i) {
+        const Row* r = &settings[rows[i]];
+        int y = PAGE_LIST_Y + i * LINE, on = rows[i] == setting, index = *r->value - r->base;
         const char* value = index >= 0 && index < r->count ? r->names[index] : "?";
-        if (status && status_row == i) {
+        if (status && status_row == rows[i]) {
             value = status;
         }
         Print(SET_LABEL_X, y, on ? 220 : 130, on ? 220 : 130, on ? 220 : 130, r->label);
         Print(SET_VALUE_X, y, on ? 130 : 80, on ? 230 : 150, on ? 170 : 110, value);
     }
-    Print(SET_LABEL_X, HINT_Y, 110, 110, 110, "TRIANGLE BACK");
+    Print(SET_LABEL_X, HINT_Y, 110, 110, 110, "L1 R1 PAGE  TRIANGLE BACK");
 }
 
 /* ===== the main page ===== */
-
-/* the controls to the other port (see MAIN_PORT) */
-static void SwitchPort(void) {
-    int port = !Psyz_PadsHostPort(0);
-    Psyz_PadsSetHostPortSwap(port);
-    GM_SeSet2(0, 0x3F, SE_MENU_SELECT);
-    printf("[pause] controller on port %d\n", port + 1);
-}
 
 static void Run(int row) {
     int result;
     if (row == MAIN_SETTINGS) {
         OpenSettings();
-        return;
-    }
-    if (row == MAIN_PORT) {
-        SwitchPort();
         return;
     }
     if (row == MAIN_QUICK_LOAD && Vita_CardCurrentPort() >= 0 &&
@@ -824,9 +885,8 @@ static void Run(int row) {
 }
 
 static void Draw(void) {
-    for (int i = 0; i < MainRows(); ++i) {
-        int y = TOP + i * LINE + (i >= MAIN_QUICK_SAVE ? ACTIONS_GAP : 0) +
-                (i == MAIN_PORT ? ACTIONS_GAP : 0);
+    for (int i = 0; i < MAIN_COUNT; ++i) {
+        int y = TOP + i * LINE + (i >= MAIN_QUICK_SAVE ? ACTIONS_GAP : 0);
         int on = i == selected, cr, cg, cb;
         if (i == armed) {
             cr = 240, cg = 120, cb = 100;
@@ -836,9 +896,7 @@ static void Draw(void) {
             cr = cg = cb = 130;
         }
         Print(LABEL_X, y, cr, cg, cb, main_labels[i]);
-        if (i == MAIN_PORT) {
-            Print(VALUE_X, y, cr, cg, cb, Psyz_PadsHostPort(0) ? "2" : "1");
-        } else if (i != MAIN_TITLE) {
+        if (i != MAIN_TITLE) {
             /* Right opens its page */
             MENU_Triangle(MARK_X, y, MARK_X, y + 6, MARK_X + 4, y + 3, cr, cg, cb);
         }
@@ -854,7 +912,7 @@ void Vita_PauseFrame(int paused, unsigned int game_press) {
     int keys = Keys(), pressed = keys & ~held;
     held = keys;
     if (Psyz_PadsHostPort(0) && !SecondPortOpen()) {
-        /* the game no longer reads port 2 (see MAIN_PORT) */
+        /* the game no longer reads port 2 (see SET_PORT) */
         Psyz_PadsSetHostPortSwap(0);
         printf("[pause] controller back on port 1\n");
     }
@@ -918,17 +976,11 @@ void Vita_PauseFrame(int paused, unsigned int game_press) {
     } else if (page != PAGE_MAIN) {
         PageInput(pressed);
     } else {
-        int rows = MainRows();
-        if (selected >= rows) {
-            selected = MAIN_SETTINGS; /* the port's row is gone */
-        }
         if (pressed & (KEY_UP | KEY_DOWN)) {
-            selected = (selected + (pressed & KEY_UP ? rows - 1 : 1)) % rows;
+            selected = (selected + (pressed & KEY_UP ? MAIN_COUNT - 1 : 1)) % MAIN_COUNT;
             armed = -1;
         }
-        if ((pressed & (KEY_LEFT | KEY_RIGHT)) && selected == MAIN_PORT) {
-            SwitchPort();
-        } else if ((pressed & KEY_RIGHT) && selected == MAIN_SETTINGS) {
+        if ((pressed & KEY_RIGHT) && selected == MAIN_SETTINGS) {
             OpenSettings();
         } else if ((pressed & KEY_RIGHT) &&
                    (selected == MAIN_QUICK_SAVE || selected == MAIN_QUICK_LOAD)) {

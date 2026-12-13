@@ -222,12 +222,13 @@ The PlayStation layout on the Vita's buttons, L1/R1 on the shoulder buttons.
   expect holes and missing walls.
 - **Pause menu:** under PAUSE (Start): SETTINGS, QUICK SAVE, QUICK LOAD and
   MAIN MENU, chosen with the D-pad or the left stick, Cross or Circle to
-  confirm. SETTINGS (Right, Cross or Circle) lists what can change in game:
-  the view, the follow, the camera speed and height, the double taps, the
-  touch dead zone, L2/R2, subpixel geometry, perspective-correct textures,
-  thin faces and the auto save. Left, Right, Cross or Circle change the
-  selected one, Triangle comes back; changes apply at once and are kept in
-  `args.txt`.
+  confirm. SETTINGS (Right, Cross or Circle) lists what can change in game,
+  on two pages: camera and controls (the view, the follow, the camera speed
+  and height, the double taps, the touch dead zone, L2/R2), then picture and
+  save (subpixel geometry, perspective-correct textures, thin faces and the
+  auto save). Up and Down go round a page, L1 or R1 shows the other one;
+  Left, Right, Cross or Circle change the selected setting, Triangle comes
+  back; changes apply at once and are kept in `args.txt`.
   QUICK LOAD and MAIN MENU (back to the title screen) ask for a second press.
   The quick save is a memory card save, the same as a Codec save, listed by
   the game's load menu: it replaces the save in use (the last one loaded or
@@ -241,10 +242,11 @@ The PlayStation layout on the Vita's buttons, L1/R1 on the shoulder buttons.
   comes back. Saving over a save, loading and erasing ask for a second
   press.
 - **Controller port 2:** while the game reads the second controller port
-  (Psycho Mantis), the pause menu has a last line, CONTROLLER PORT: Cross,
-  Circle, Left or Right moves the controls to port 2 and back, as plugging
-  the PS1 controller into the other port (F2 or L3+R3 in RE:INTEGRAL on PC).
-  They return to port 1 by themselves when the game stops reading port 2.
+  (Psycho Mantis), the first page of the pause menu's SETTINGS ends with
+  CONTROLLER PORT (Up from the first line): Cross, Circle, Left or Right
+  moves the controls to port 2 and back, as plugging the PS1 controller into
+  the other port (F2 or L3+R3 in RE:INTEGRAL on PC). They return to port 1
+  by themselves when the game stops reading port 2.
 - **Auto save** (off by default; Options → Auto save, or in the pause menu,
   SETTINGS or the first line of its save page): at each new area, once Snake
   is in control, the game saves itself in a slot of its own, Auto Save,
