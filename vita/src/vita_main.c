@@ -413,11 +413,18 @@ static int HostMain(void) {
     if (HasArg("--vita-stealth")) {
         vita_stealth = 1;
     }
-    if (HasArg("--vita-geometry-thin-faces")) {
-        /* --geometry-precision: draw the faces that collapse to a line in
-         * whole pixels, as RE:INTEGRAL does (vita_texture_correction.c) */
-        extern int vita_geometry_thin_faces;
-        vita_geometry_thin_faces = 1;
+    {
+        /* --geometry-precision: the faces that collapse to a line in whole
+         * pixels, 0 culled, 1 drawn on Snake, 2 on Snake and the other
+         * characters (the default), 3 everywhere as RE:INTEGRAL does
+         * (vita_texture_correction.c); the bare flag of earlier versions
+         * is 3 */
+        const char* thin = VitaArgValue("--vita-geometry-thin-faces=");
+        if (thin && thin[0] >= '0' && thin[0] <= '3' && !thin[1]) {
+            vita_geometry_thin_faces = thin[0] - '0';
+        } else if (HasArg("--vita-geometry-thin-faces")) {
+            vita_geometry_thin_faces = 3;
+        }
     }
     if (HasArg("--vita-test-stealth-only")) {
         vita_test_stealth_only = 1;

@@ -40,6 +40,7 @@ enum {
     OPT_SCALE,
     OPT_GEOMETRY, /* RE:INTEGRAL's --geometry-precision */
     OPT_TEXTURES, /* RE:INTEGRAL's --texture-correction */
+    OPT_THIN_FACES, /* --vita-geometry-thin-faces=N, shown only with subpixel geometry */
     OPT_GPU_THREAD,
     OPT_MIXER,
     OPT_LATENCY,
@@ -80,6 +81,14 @@ static const Option options[OPT_COUNT] = {
      {"As on the PS1: textures bend and swim across large polygons seen at an angle.",
       "The textures of models follow the perspective, without bending. A little more work for"
       " the GPU."}},
+    {NULL, "Thin faces", {"Off", "Snake only", "Snake and NPCs", "Everywhere"},
+     {"As on the PS1, faces seen edge-on, thinner than a pixel, are not drawn: with subpixel"
+      " geometry a hairline can open at a joint in some poses.",
+      "Those faces are drawn on Snake: no hairline at his joints, at no measurable cost.",
+      "Drawn on Snake and the other characters (guards, bosses, animals): no hairline at"
+      " their joints.",
+      "Drawn everywhere, as RE:INTEGRAL does on PC: up to 5 fps less in the heaviest scenes."},
+     4, 2},
     {"PERFORMANCE", "Render thread", {"On", "Off"},
      {"The game's graphics commands run on another core: much smoother in busy scenes, up"
       " to one frame of delay.",
@@ -155,6 +164,9 @@ static bool Visible(int i) {
     if (i == OPT_TOUCH_DEADZONE) {
         return values[OPT_TRIGGERS] == 0;
     }
+    if (i == OPT_THIN_FACES) {
+        return values[OPT_GEOMETRY] != 0;
+    }
     return (i != OPT_CAMERA_SPEED && i != OPT_CAMERA_FOLLOW && i != OPT_CAMERA_HEIGHT) ||
            values[OPT_CAMERA] != 0;
 }
@@ -164,6 +176,8 @@ static bool Visible(int i) {
 static const char* const menu_flags[] = {"--widescreen",        "--resolution",
                                          "--vita-scale2",       "--vita-scale3",
                                          "--geometry-precision", "--texture-correction",
+                                         "--vita-geometry-thin-faces",
+                                         "--vita-geometry-thin-faces=",
                                          "--vita-no-gpu-thread", "--vita-audio-sync",
                                          "--vita-audio-short",  "--vita-l2r2-rear",
                                          "--vita-touch-deadzone=",
@@ -267,6 +281,11 @@ static void LoadValues(void) {
                 values[OPT_GEOMETRY] = 1;
             } else if (TokenIs(token, n, "--texture-correction")) {
                 values[OPT_TEXTURES] = 1;
+            } else if (TokenIs(token, n, "--vita-geometry-thin-faces")) {
+                values[OPT_THIN_FACES] = 3; /* earlier versions: everywhere */
+            } else if (n == 28 && memcmp(token, "--vita-geometry-thin-faces=", 27) == 0 &&
+                       token[27] >= '0' && token[27] <= '3') {
+                values[OPT_THIN_FACES] = token[27] - '0';
             } else if (TokenIs(token, n, "--vita-no-gpu-thread")) {
                 values[OPT_GPU_THREAD] = 1;
             } else if (TokenIs(token, n, "--vita-audio-sync")) {
@@ -383,6 +402,9 @@ static bool SaveValues(void) {
     if (values[OPT_TEXTURES]) {
         fputs("--texture-correction\n", f);
     }
+    if (values[OPT_THIN_FACES] != options[OPT_THIN_FACES].def) {
+        fprintf(f, "--vita-geometry-thin-faces=%d\n", values[OPT_THIN_FACES]);
+    }
     if (values[OPT_GPU_THREAD]) {
         fputs("--vita-no-gpu-thread\n", f);
     }
@@ -443,7 +465,12 @@ static bool SaveValues(void) {
 int Vita_SaveLiveSettings(void) {
     extern int vita_camera_view, vita_double_tap, vita_camera_speed, vita_camera_follow;
     extern int vita_camera_height, vita_touch_deadzone, vita_l2r2_rear;
+    int textures, precision;
     LoadValues();
+    Vita_GeometryGet(&textures, &precision);
+    values[OPT_GEOMETRY] = precision ? 1 : 0;
+    values[OPT_TEXTURES] = textures ? 1 : 0;
+    values[OPT_THIN_FACES] = vita_geometry_thin_faces;
     values[OPT_CAMERA] = vita_camera_view;
     values[OPT_DOUBLE_TAP] = vita_double_tap ? 0 : 1;
     values[OPT_CAMERA_SPEED] = vita_camera_speed - 1;

@@ -92,7 +92,8 @@ across each polygon on screen: models shake as they or the camera move, and
 textures bend on large polygons seen at an angle. RE:INTEGRAL records, for
 each vertex of a model polygon, its exact position on screen and its depth,
 for its modern PC renderer. The Vita port uses them too, through two entries
-of the options menu (off by default) or their options in `args.txt`:
+of the options menu (off by default), also in the pause menu's SETTINGS where
+they apply at once, or their options in `args.txt`:
 
 - **Subpixel geometry** (`--geometry-precision`): models are drawn at their
   exact positions on screen, without the polygon jitter.
@@ -103,11 +104,20 @@ They apply to the models the game projects (characters, scenery, objects). The
 HUD, 2D effects and screen effects are drawn as before. RE:INTEGRAL's third
 option, `--depth-buffer`, is not supported.
 
-With subpixel geometry, faces that collapse to a line in whole pixels stay
-culled, as on the PS1. RE:INTEGRAL's PC renderer draws them; on the Vita they
-cost about 5 frames per second at the heliport at 3x. Without them, a
-silhouette can show a notch of a few pixels. `--vita-geometry-thin-faces`
-draws them as RE:INTEGRAL does.
+With subpixel geometry, faces that collapse to a line in whole pixels (seen
+edge-on) are a choice, **Thin faces** in the options menu and THIN FACES in
+the pause menu's SETTINGS (`--vita-geometry-thin-faces=N` in `args.txt`):
+
+- **Off** (0): culled everywhere, as on the PS1. A hairline can open at a
+  joint of a body in some poses, and a silhouette can lose a notch of a few
+  pixels.
+- **Snake only** (1): drawn on Snake's body, culled elsewhere.
+- **Snake and NPCs** (2, the default): drawn on Snake and the other
+  characters (guards, bosses, animals), culled in the scenery. No hairline
+  at their joints, at no measurable cost at the heliport.
+- **Everywhere** (3): drawn everywhere, as RE:INTEGRAL's PC renderer does. In
+  the heaviest views they cost up to 5 frames per second at 3x (the heliport
+  seen from afar).
 
 Measured on a PCH-1000 at 3x in 16:9, third-person camera: at the dock, 60
 frames per second with or without the options; at the heliport, the heaviest
@@ -206,41 +216,48 @@ The PlayStation layout on the Vita's buttons, L1/R1 on the shoulder buttons.
   right the third-person follow modes (v1 classic, v2 no limit, v3 recentre,
   v4 smooth, v5 fluid: it follows Snake's path and eases its turns); with the
   original cameras both change the view. Its height follows Snake's eyes,
-  which bob as he runs, or (Options or pause menu → Camera height) the same
-  smoothed, or steady: the floor under him plus his eyes' height smoothed,
-  no bobbing. The scenery was built for the original cameras: expect holes
-  and missing walls.
-- **Pause menu:** under PAUSE (Start), the D-pad or the left stick and Cross or
-  Circle change the view, the follow, the camera speed and height, the double
-  taps, the touch dead zone and L2/R2, which are kept in `args.txt`. It also has a quick
-  save, a quick load and a way back to the title screen (the last two ask for
-  a second press). The quick save is a memory card save, the same as a Codec
-  save, listed by the game's load menu: it replaces the save in use (the last
-  one loaded or written, from the game's menus or the pause menu), or adds an
-  entry in a new game. The quick load loads the save in use. Like a Codec
-  save, a load resumes at the entry of the area. A full card with no save in
-  use shows CARD FULL. Right on the quick save or the quick load (a triangle
-  marks them) opens a page listing the saves of a card, the one in use
-  marked: a new save or one to save over, the save to load; Square erases a
-  save, L1 or R1 shows the other card, Left or Triangle comes back. Saving
-  over a save, loading and erasing ask for a second press.
-- **Auto save** (off by default; Options → Auto save, or the first line of the
-  pause menu's save page): at each new area, once Snake is in control, the
-  game saves itself in a slot of its own, Auto Save, replaced each time, and
-  says AUTOSAVE COMPLETE, AUTOSAVE FAILED - MEMORY FULL (no free block on
-  card 1) or AUTOSAVE FAILED at the top of the screen. Every save list shows
-  it first, marked AUTO in orange (the game's load menu and Codec saves
-  included); manual saves never write over it (the Codec refuses it), the
-  game does not count it as a save, and Continue resumes it when it is the
-  newest save. When the Auto Save holds progress no other save has (no other
-  save of its difficulty has played as long), what would replace it with less
-  asks first, at the moment it is chosen: with automatic saves on, NEW GAME
-  once the difficulty is chosen, and loading another save from the title
-  screen or the pause menu; and turning automatic saves on, in game only if
-  the game in progress is behind it. The question shows both saves and offers
-  to go on (the next automatic save replacing it), to go on with automatic
-  saves off, or to cancel. Neither turning it off nor any answer erases the
-  Auto Save: only the next automatic save that works replaces it.
+  which bob as he runs, or (Options or pause menu SETTINGS → Camera height)
+  the same smoothed, or steady: the floor under him plus his eyes' height
+  smoothed, no bobbing. The scenery was built for the original cameras:
+  expect holes and missing walls.
+- **Pause menu:** under PAUSE (Start): SETTINGS, QUICK SAVE, QUICK LOAD and
+  MAIN MENU, chosen with the D-pad or the left stick, Cross or Circle to
+  confirm. SETTINGS (Right, Cross or Circle) lists what can change in game:
+  the view, the follow, the camera speed and height, the double taps, the
+  touch dead zone, L2/R2, subpixel geometry, perspective-correct textures,
+  thin faces and the auto save. Left, Right, Cross or Circle change the
+  selected one, Triangle comes back; changes apply at once and are kept in
+  `args.txt`.
+  QUICK LOAD and MAIN MENU (back to the title screen) ask for a second press.
+  The quick save is a memory card save, the same as a Codec save, listed by
+  the game's load menu: it replaces the save in use (the last one loaded or
+  written, from the game's menus or the pause menu), or adds an entry in a
+  new game. The quick load loads the save in use. Like a Codec save, a load
+  resumes at the entry of the area. A full card with no save in use shows
+  CARD FULL. Right on the quick save or the quick load (a triangle marks
+  them, as it marks SETTINGS) opens a page listing the saves of a card, the
+  one in use marked: a new save or one to save over, the save to load;
+  Square erases a save, L1 or R1 shows the other card, Left or Triangle
+  comes back. Saving over a save, loading and erasing ask for a second
+  press.
+- **Auto save** (off by default; Options → Auto save, or in the pause menu,
+  SETTINGS or the first line of its save page): at each new area, once Snake
+  is in control, the game saves itself in a slot of its own, Auto Save,
+  replaced each time, and says AUTOSAVE COMPLETE, AUTOSAVE FAILED - MEMORY
+  FULL (no free block on card 1) or AUTOSAVE FAILED at the top of the screen.
+  Every save list shows it first, marked AUTO in orange (the game's load
+  menu and Codec saves included); manual saves never write over it (the
+  Codec refuses it), the game does not count it as a save, and Continue
+  resumes it when it is the newest save. When the Auto Save holds progress
+  no other save has (no other save of its difficulty has played as long),
+  what would replace it with less asks first, at the moment it is chosen:
+  with automatic saves on, NEW GAME once the difficulty is chosen, and
+  loading another save from the title screen or the pause menu; and turning
+  automatic saves on, in game only if the game in progress is behind it. The
+  question shows both saves and offers to go on (the next automatic save
+  replacing it), to go on with automatic saves off, or to cancel. Neither
+  turning it off nor any answer erases the Auto Save: only the next
+  automatic save that works replaces it.
 
 ## Known issues
 

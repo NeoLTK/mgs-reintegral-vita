@@ -1073,11 +1073,57 @@ index 628d3b04f774192c5cc7628ab539f53763a3a32d..d3c280542069afcefd0407ceaba02c0b
      {
          if (GCL_GetOption(options[i]))
          {
+diff --git a/source/include/fmt_kmd.h b/source/include/fmt_kmd.h
+index c1f6b5f560c749eea5710bc5842d507b0633c260..4f9b32de33ba4fb97e27bc92f946ded8a6411169 100644
+--- a/source/include/fmt_kmd.h
++++ b/source/include/fmt_kmd.h
+@@ -34,6 +34,13 @@ typedef struct _DG_MDL {
+     int             pad0;
+ } DG_MDL;
+ 
++#ifdef MGS_NATIVE
++/* pad0, unused by the game: set by LinkModelToParent (libdg/loader.c) on a
++ * model whose packets give a child's joints some of their corners
++ * (libdg/trans.c DG_WriteObjVerticesIndirect) */
++#define DG_MDL_JOINT_PARENT 1
++#endif
++
+ typedef struct _DG_DEF {
+     int             n_models;
+     int             n_x_models;
+diff --git a/source/libdg/loader.c b/source/libdg/loader.c
+index 66f20b63440cf82a5cbf16184b54f1caae0f2d67..992cf79b3830c163f6e11b6ef1535a541cf125ca 100644
+--- a/source/libdg/loader.c
++++ b/source/libdg/loader.c
+@@ -56,6 +56,9 @@ static void LinkModelToParent( DG_MDL *mdl, DG_MDL *parent )
+ 
+         if (pad != 0xffff)
+         {
++#ifdef MGS_NATIVE
++            parent->pad0 = DG_MDL_JOINT_PARENT;
++#endif
+             indices2 = parent->vindices;
+ 
+             for (faces = parent->n_faces * 4; faces > 0; faces--)
 diff --git a/source/libdg/trans.c b/source/libdg/trans.c
-index e71e1af7c2642164da59d9c4ef01a8efc2f78d48..ff4de54e9ac4bc6057f6a6456a96c00e9e86c36f 100644
+index e71e1af7c2642164da59d9c4ef01a8efc2f78d48..cb13f04fc2e25a74ec65ebaeeb0bfbbb529b4ffd 100644
 --- a/source/libdg/trans.c
 +++ b/source/libdg/trans.c
-@@ -91,7 +91,8 @@ STATIC unsigned int DG_WriteObjVerticesIndirect( unsigned int vidx, POLY_GT4 *pa
+@@ -5,6 +5,13 @@
+ #include "libgv/libgv.h" // for GV_Clock
+ #ifdef MGS_NATIVE
+ #include "mgs_video.h"
++/* vita_texture_correction.c: the model being written is a joint parent
++ * (DG_MDL_JOINT_PARENT) whose culled faces keep their geometry */
++int MgsTextureCorrectionKeepCulled(void);
++static int dg_keep_culled;
++/* which object set is written: the thin faces' setting (on Snake, on the
++ * characters) */
++void MgsTextureCorrectionObjects(const void *objs);
+ #endif
+ #ifdef MGS_GODOT_SCENE
+ #include "mgs_godot_scene.h"
+@@ -91,7 +98,8 @@ STATIC unsigned int DG_WriteObjVerticesIndirect( unsigned int vidx, POLY_GT4 *pa
          MgsTextureCorrectionCopy(pack_ptr, projected);
  #endif
          pack_ptr += 3;
@@ -1087,7 +1133,7 @@ index e71e1af7c2642164da59d9c4ef01a8efc2f78d48..ff4de54e9ac4bc6057f6a6456a96c00e
          a3 = a3 + 8;
      }
  
-@@ -176,16 +177,14 @@ STATIC POLY_GT4 *DG_WriteObjVertices( unsigned int *vindices, POLY_GT4 *packs, i
+@@ -176,16 +184,16 @@ STATIC POLY_GT4 *DG_WriteObjVertices( unsigned int *vindices, POLY_GT4 *packs, i
  
          gte_stopz((int *)(SCRPAD_ADDR + 0x1f8));
          gte_stsxy3_gt3(&packs->tag);
@@ -1104,12 +1150,30 @@ index e71e1af7c2642164da59d9c4ef01a8efc2f78d48..ff4de54e9ac4bc6057f6a6456a96c00e
 +        /* Vita: the area from the scratchpad words the packet was just given
 +         * (the same values), and the packet's projected geometry copied only
 +         * for a face that is drawn: about 60% of the faces written are culled
-+         * here, their copies cost the Vita's game thread milliseconds */
++         * here, their copies cost the Vita's game thread milliseconds. Except
++         * in a joint parent: a child's joint may take a corner from any of its
++         * faces' packets (DG_WriteObjVerticesIndirect), culled ones included */
 +        const void *xy[4] = {n0, n1, n2, n3};
          area = MgsTextureCorrectionArea(xy, area);
  #endif
  
-@@ -204,6 +203,12 @@ STATIC POLY_GT4 *DG_WriteObjVertices( unsigned int *vindices, POLY_GT4 *packs, i
+@@ -193,6 +201,15 @@ STATIC POLY_GT4 *DG_WriteObjVertices( unsigned int *vindices, POLY_GT4 *packs, i
+         {
+             if (!(*(short *)(scrpad_addr + 0x1fc)) || area == 0)
+             {
++#ifdef MGS_NATIVE
++                if (dg_keep_culled)
++                {
++                    MgsTextureCorrectionCopy(&packs->x0, n0);
++                    MgsTextureCorrectionCopy(&packs->x1, n1);
++                    MgsTextureCorrectionCopy(&packs->x2, n2);
++                    MgsTextureCorrectionCopy(&packs->x3, n3);
++                }
++#endif
+                 continue;
+             }
+ 
+@@ -204,6 +221,12 @@ STATIC POLY_GT4 *DG_WriteObjVertices( unsigned int *vindices, POLY_GT4 *packs, i
          }
  
          uVar7 |= (((int) (n0[0x80] + n3[0x80])) / 2) & 0xffff;
@@ -1122,6 +1186,24 @@ index e71e1af7c2642164da59d9c4ef01a8efc2f78d48..ff4de54e9ac4bc6057f6a6456a96c00e
      }
  
      return packs;
+@@ -406,6 +429,7 @@ STATIC void DG_TransObj( DG_OBJ *obj, int idx )
+ 
+ #ifdef MGS_NATIVE
+         MgsTextureCorrectionCapture(model->verts, model->n_verts, SPAD->xy);
++        dg_keep_culled = model->pad0 == DG_MDL_JOINT_PARENT && MgsTextureCorrectionKeepCulled();
+ #endif
+         SPAD->bothface = model->flag & DG_MODEL_BOTHFACE;
+ 
+@@ -446,6 +470,9 @@ void DG_TransChanl( DG_CHANL *chanl, int idx )
+ 
+         obj = objs->objs;
+         no_gbound = !(objs->flag & DG_FLAG_GBOUND);
++#ifdef MGS_NATIVE
++        MgsTextureCorrectionObjects(objs);
++#endif
+ 
+         for (n_models = objs->n_models; n_models > 0; obj++, n_models--)
+         {
 diff --git a/source/menu/datasave.c b/source/menu/datasave.c
 index aa57dacd84d6308415ead80cc401ce34bae05c63..f608f35c9204c34e764be5de6de4410710d4597c 100644
 --- a/source/menu/datasave.c

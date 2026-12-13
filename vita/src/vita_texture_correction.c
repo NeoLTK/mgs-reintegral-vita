@@ -23,7 +23,8 @@
  * than once per vertex. Which vertex gets what, the checks and the
  * arithmetic are the original's (a differential test against it, on the PC,
  * gave identical lookups), but for one choice: faces that collapse to a line
- * in whole pixels stay culled, as on the PS1 (see vita_geometry_thin_faces).
+ * in whole pixels stay culled as on the PS1, except on Snake and the other
+ * characters unless set otherwise (see vita_geometry_thin_faces).
  *
  * libdg (vita/patches/mgs) also computes a face's area from the scratchpad
  * words its packet copies, and copies the vertices only for faces it keeps:
@@ -37,9 +38,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "vita_port.h"
 #ifndef VITA_TEXTURE_CORRECTION_TEST
 #include "mgs_native.h"
 #include "libgv/libgv.h"
+#include "game/game.h" /* GM_PlayerBody */
 #undef fprintf /* mgs_native.h maps it to the game's own */
 #define PACKET_MEMORY ((uintptr_t)PACK_ADDR0)
 #define PACKET_WORDS ((uint32_t)(PACK_SIZE * 2 / 4))
@@ -58,9 +61,16 @@ volatile int vita_geometry_profile;
 extern uint64_t Vita_ProfileNow(void);
 static struct {
     unsigned frames, captures, captured, projects, copies, midpoints, gets, areas, sets;
+    /* copies whose source had no geometry: from the packets (a joint's corner
+     * taken from a parent face, trans.c), from the scratchpad (a vertex behind
+     * the near plane) */
+    unsigned copy_misses_packets, copy_misses_spad;
     uint64_t capture_us;
     /* faces of whole-pixel area 0, by float area: <0.25, <1, <4, <16, more */
     unsigned degenerate[5], degenerate_front;
+    /* such faces facing the camera on Snake's body, on the other characters,
+     * whatever the setting */
+    unsigned thin_player, thin_npc;
 } prof;
 
 /* an entry of the hash table (keys outside the scratchpad and the packets) */
@@ -93,6 +103,7 @@ static Table frames[2];
 static Table* current = &frames[0];
 static int correction_enabled;
 static int precision_enabled;
+static int textures_enabled;
 
 /* the scratchpad's words: valid for the table and generation they were set in */
 typedef struct {
@@ -168,6 +179,7 @@ int MgsTextureCorrectionConfigure(int textures, int precision, int depth)
         return 0;
     correction_enabled = enabled;
     precision_enabled = precision;
+    textures_enabled = textures;
     for (unsigned i = 0; i < 2; ++i) {
         free(frames[i].index);
         free(frames[i].entries);
@@ -177,6 +189,13 @@ int MgsTextureCorrectionConfigure(int textures, int precision, int depth)
     }
     memset(spad, 0, sizeof(spad));
     return 1;
+}
+
+/* as set up last: the options menu's at start, the pause menu's in game */
+void Vita_GeometryGet(int* textures, int* precision)
+{
+    *textures = textures_enabled;
+    *precision = precision_enabled;
 }
 
 void MgsTextureCorrectionSelect(int frame)
@@ -207,10 +226,15 @@ void MgsTextureCorrectionBegin(int frame)
                prof.captures / n, prof.captured / n, prof.capture_us / 1000.0 / n,
                prof.projects / n, prof.copies / n, prof.midpoints / n, prof.areas / n,
                prof.sets / n, prof.gets / n, current->capacity, current->hash_capacity);
+        printf("[geom] copies without geometry per frame: %u from packets, %u from the "
+               "scratchpad\n",
+               prof.copy_misses_packets / n, prof.copy_misses_spad / n);
         printf("[geom] faces of whole-pixel area 0 per frame, by float area (PS1 px2): "
-               "<0.25 %u, <1 %u, <4 %u, <16 %u, more %u; front-facing %u\n",
+               "<0.25 %u, <1 %u, <4 %u, <16 %u, more %u; front-facing %u, on Snake %u, "
+               "on other characters %u\n",
                prof.degenerate[0] / n, prof.degenerate[1] / n, prof.degenerate[2] / n,
-               prof.degenerate[3] / n, prof.degenerate[4] / n, prof.degenerate_front / n);
+               prof.degenerate[3] / n, prof.degenerate[4] / n, prof.degenerate_front / n,
+               prof.thin_player / n, prof.thin_npc / n);
         memset(&prof, 0, sizeof(prof));
     }
 }
@@ -294,18 +318,41 @@ int MgsTextureCorrectionGet(const void *xy, PsyzProjectedVertex *vertex)
     return 1;
 }
 
-/* Faces whose area in whole pixels is 0: the PS1 culls them, RE:INTEGRAL
- * draws them when their float area is not 0 (thin faces at joints and
- * silhouettes). The Vita culls them unless --vita-geometry-thin-faces: at the
- * heliport they are about 260 drawn faces a frame, long slivers that the
- * GPU bins into many tiles, and drawing them cost 5 fps at 3x (54.9 against
- * 59.6, 2026-12-12); culled, a silhouette can lose a notch of a few pixels. */
-int vita_geometry_thin_faces;
+/* Faces whose area in whole pixels is 0 (seen edge-on, thinner than a
+ * pixel): the PS1 culls them, RE:INTEGRAL draws them when their float area
+ * is not 0. With subpixel geometry, one culled on a body leaves a hairline
+ * at a joint in some poses (the PS1 hid it by rounding its neighbours to
+ * the same pixel). vita_geometry_thin_faces (--vita-geometry-thin-faces=N,
+ * the options and pause menus): 0 culls them everywhere, as on the PS1;
+ * 1 draws them on Snake's body only (GM_PlayerBody); 2, the default, on
+ * Snake and the other characters (object sets moved by joints: guards,
+ * bosses, animals; no measurable cost at the heliport, 2026-12-13);
+ * 3 everywhere, as RE:INTEGRAL does: at the heliport about 260 drawn faces
+ * a frame, mostly long slivers of the scenery that the GPU bins into many
+ * tiles, 5 fps at 3x (54.9 against 59.6, 2026-12-12). */
+int vita_geometry_thin_faces = 2;
+static int thin_here, player_here, npc_here; /* for the object set being written */
+
+/* libdg trans.c, before the models of each object set */
+void MgsTextureCorrectionObjects(const void *objs)
+{
+    int mode = vita_geometry_thin_faces;
+#ifndef VITA_TEXTURE_CORRECTION_TEST
+    const DG_OBJS *set = objs;
+    player_here = GM_PlayerBody && GM_PlayerBody->objs == set;
+    /* joint rotations (GM_ConfigObjectJoint, GM_ConfigMotionControl): a
+     * character's skeleton; the scenery and the items have none */
+    npc_here = !player_here && set->rots != NULL;
+#endif
+    thin_here = mode == 3 || (mode >= 1 && player_here) || (mode == 2 && npc_here);
+}
 
 int MgsTextureCorrectionArea(const void *const xy[4], int original)
 {
     if (!precision_enabled) return original;
-    if (!vita_geometry_thin_faces && original == 0) return 0;
+    /* (the characters' are counted while profiling, culled or not) */
+    if (original == 0 && !thin_here && !(vita_geometry_profile && (player_here || npc_here)))
+        return 0;
     prof.areas++;
     PsyzProjectedVertex vertices[4];
     for (int i = 0; i < 4; ++i)
@@ -316,7 +363,10 @@ int MgsTextureCorrectionArea(const void *const xy[4], int original)
         float a = fabsf(area);
         prof.degenerate[a < 0.25f ? 0 : a < 1.0f ? 1 : a < 4.0f ? 2 : a < 16.0f ? 3 : 4]++;
         prof.degenerate_front += area > 0;
+        prof.thin_player += player_here && area > 0;
+        prof.thin_npc += npc_here && area > 0;
     }
+    if (original == 0 && !thin_here) return 0;
     /* Preserve visible subpixel faces when the integer packet collapses to a line. */
     return area > 0 ? (int)ceilf(area) : (int)floorf(area);
 }
@@ -401,8 +451,30 @@ void MgsTextureCorrectionCopy(const void *destination, const void *source)
     if (!correction_enabled) return;
     prof.copies++;
     PsyzProjectedVertex vertex = {0};
-    MgsTextureCorrectionGet(source, &vertex);
+    if (!MgsTextureCorrectionGet(source, &vertex)) {
+        if (InScratchpad(source))
+            prof.copy_misses_spad++;
+        else
+            prof.copy_misses_packets++;
+    }
     SetVertex(destination, vertex);
+}
+
+/* The joints of a model's parts: a child model takes some corners of its
+ * faces from the packet of a face of its parent model, already written
+ * (libdg trans.c DG_WriteObjVerticesIndirect; loader.c LinkModelToParent
+ * marks the parent). The Vita copies a face's geometry only when the face
+ * is drawn (trans.c), but the face a joint takes its corner from may be a
+ * culled one: the joint then had no geometry, was drawn in whole pixels
+ * between parts drawn at their exact positions, and left a crack at the
+ * waist, elbows and knees. A parent model's culled faces keep their geometry
+ * too, as RE:INTEGRAL keeps it for every face. Off ("geometry" debug
+ * command, bit 32): the earlier behaviour, for A/B tests. */
+volatile int vita_geometry_keep_culled = 1;
+
+int MgsTextureCorrectionKeepCulled(void)
+{
+    return correction_enabled && vita_geometry_keep_culled;
 }
 
 void MgsTextureCorrectionMidpoint(const void *destination, const void *first, const void *second)

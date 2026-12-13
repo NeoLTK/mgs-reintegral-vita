@@ -1,26 +1,34 @@
-/* Settings and actions under the game's pause screen (Start): the view, the
- * third-person follow, the camera speed and height, the double taps, the
- * touch dead zone and where L2/R2 are, then a quick save, a quick load and
- * back to the title screen. Drawn below "PAUSE" and the area's name with the
- * game's own font: menu/menuman.c calls Vita_PauseFrame on every frame,
- * before the pause screen adds its dimming, so the text is drawn over it.
+/* The Vita's page of the game's pause screen (Start): SETTINGS, a quick save,
+ * a quick load and back to the title screen. Drawn below "PAUSE" and the
+ * area's name with the game's own font: menu/menuman.c calls Vita_PauseFrame
+ * on every frame, before the pause screen adds its dimming, so the text is
+ * drawn over it.
  *
- * The D-pad or the left stick chooses and changes, Cross or Circle changes a
- * setting or runs an action; the quick load and the title screen, which lose
- * the game in progress, want a second press. The settings take effect at
- * once and are written to args.txt when the pause ends (vita_menu.c). The
- * quick save is a memory card save of the game's own, which replaces the
- * save in use, and the quick load loads that one (vita_card.c): a load
- * resumes at the last area entry, as from a Codec save.
+ * The D-pad or the left stick chooses, Cross or Circle runs an action; the
+ * quick load and the title screen, which lose the game in progress, want a
+ * second press. The quick save is a memory card save of the game's own,
+ * which replaces the save in use, and the quick load loads that one
+ * (vita_card.c): a load resumes at the last area entry, as from a Codec save.
  *
- * Right on the quick save or the quick load (a triangle marks them) opens a
- * page listing the game's saves on a card, the one in use marked: on the
- * save page the automatic save's setting, a new save, or a save to save
- * over; on the load page the save to load. Cross or Circle does it, with a
- * second press for what loses something (saving over a save, loading);
- * Square erases a save (a second press too), L1 or R1 shows the other card,
- * Left or Triangle comes back. The automatic save (vita_autosave.c) is
- * marked AUTO, listed first, and only its own saves write over it.
+ * SETTINGS (Right, Cross or Circle) opens the settings that change in game:
+ * the view, the third-person follow, the camera speed and height, the double
+ * taps, the touch dead zone, where L2/R2 are, RE:INTEGRAL's precise geometry
+ * (subpixel geometry and perspective-correct textures, set up again at once
+ * by vita_texture_correction.c, and where its thin faces are drawn) and the
+ * automatic save. Left, Right, Cross or
+ * Circle change the one selected, Triangle comes back. They take effect at
+ * once and are written to args.txt when the pause ends (vita_menu.c), as the
+ * LiveArea's options menu writes them.
+ *
+ * Right on the quick save or the quick load (a triangle marks them, as it
+ * marks SETTINGS) opens a page listing the game's saves on a card, the one in
+ * use marked: on the save page the automatic save's setting, a new save, or a
+ * save to save over; on the load page the save to load. Cross or Circle does
+ * it, with a second press for what loses something (saving over a save,
+ * loading); Square erases a save (a second press too), L1 or R1 shows the
+ * other card, Left or Triangle comes back. The automatic save
+ * (vita_autosave.c) is marked AUTO, listed first, and only its own saves
+ * write over it.
  *
  * The automatic save's question (Vita_AskOpen) is drawn here too: when it
  * holds progress no other save has, before what would replace it with less.
@@ -43,6 +51,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "mgs_disc.h"
+#include "mgs_texture_correction.h"
 #include "vita_port.h"
 
 extern int vita_camera_view, vita_camera_follow, vita_camera_speed, vita_camera_height;
@@ -66,9 +75,16 @@ typedef struct {
     const char* names[5];
 } Row;
 
-enum { ROW_QUICK_SAVE = 7, ROW_QUICK_LOAD, ROW_TITLE, ROW_COUNT };
+/* the main page: the settings' page, then the actions */
+enum { MAIN_SETTINGS, MAIN_QUICK_SAVE, MAIN_QUICK_LOAD, MAIN_TITLE, MAIN_COUNT };
+static const char* const main_labels[MAIN_COUNT] = {"SETTINGS", "QUICK SAVE", "QUICK LOAD",
+                                                    "MAIN MENU"};
 
-static Row rows[ROW_COUNT] = {
+/* the settings' page; the precise geometry as set up (vita_texture_correction.c) */
+enum { SET_GEOMETRY = 7, SET_TEXTURES, SET_THIN_FACES, SET_AUTOSAVE, SET_COUNT };
+static int geometry_on, textures_on;
+
+static Row settings[SET_COUNT] = {
     {"VIEW", &vita_camera_view, 0, 3, {"ORIGINAL", "NEAR", "FAR"}},
     {"FOLLOW", &vita_camera_follow, 1, 5, {"V1 CLASSIC", "V2 NO LIMIT", "V3 RECENTRE", "V4 SMOOTH", "V5 FLUID"}},
     {"CAMERA SPEED", &vita_camera_speed, 1, 4, {"SLOW", "NORMAL", "FAST", "VERY FAST"}},
@@ -76,9 +92,10 @@ static Row rows[ROW_COUNT] = {
     {"DOUBLE TAP", &vita_double_tap, 0, 2, {"OFF", "ON"}},
     {"TOUCH DEAD ZONE", &vita_touch_deadzone, 0, 4, {"OFF", "SMALL", "MEDIUM", "LARGE"}},
     {"L2 R2", &vita_l2r2_rear, 0, 2, {"FRONT SCREEN", "REAR PAD"}},
-    {"QUICK SAVE", NULL, 0, 0, {NULL}},
-    {"QUICK LOAD", NULL, 0, 0, {NULL}},
-    {"MAIN MENU", NULL, 0, 0, {NULL}},
+    {"SUBPIXEL GEOMETRY", &geometry_on, 0, 2, {"OFF", "ON"}},
+    {"PERSPECTIVE TEXTURES", &textures_on, 0, 2, {"OFF", "ON"}},
+    {"THIN FACES", &vita_geometry_thin_faces, 0, 4, {"OFF", "SNAKE", "SNAKE + NPC", "ALL"}},
+    {"AUTO SAVE", &vita_autosave, 0, 2, {"OFF", "ON"}},
 };
 
 /* the screen: "PAUSE" is at y 80 and the area's name centred on y 112
@@ -90,6 +107,13 @@ static Row rows[ROW_COUNT] = {
 #define VALUE_X 196
 #define MARK_X 300 /* the triangle of the rows that open a page */
 #define STATUS_FRAMES 90
+/* the settings' page, its 11 rows from TOP to above the hint (8 apart, the
+ * other pages' 9 would reach it): its longest label, PERSPECTIVE TEXTURES
+ * (171 pixels), ends 13 pixels before the values, the longest of which,
+ * FRONT SCREEN (103), ends 7 pixels inside the frame */
+#define SET_LABEL_X 26
+#define SET_VALUE_X 210
+#define SET_LINE 8
 /* the pages */
 #define PAGE_X 44          /* a save's place */
 #define PAGE_TIME_X 212    /* its play time, or what was done */
@@ -135,8 +159,9 @@ static int status_row, status_frames;
 static SceUInt64 repeat_at;
 
 /* the pages: which, the card shown and its saves */
-enum { PAGE_MAIN, PAGE_SAVE, PAGE_LOAD };
+enum { PAGE_MAIN, PAGE_SAVE, PAGE_LOAD, PAGE_SETTINGS };
 static int page = PAGE_MAIN, card;
+static int setting; /* the row selected on the settings' page */
 static VitaCardSave saves[VITA_CARD_SAVES];
 static int save_count, free_blocks; /* save_count < 0: the card failed */
 static int cursor, scroll;          /* the page's selection, its first row shown */
@@ -468,7 +493,7 @@ static void Answer(int answer) {
         TurnAutosave(0); /* written when the load closes the pause screen */
     }
     if (which == PROMPT_QUICK_LOAD) {
-        Status(ROW_QUICK_LOAD, LoadResult(Vita_CardQuickLoad()));
+        Status(MAIN_QUICK_LOAD, LoadResult(Vita_CardQuickLoad()));
     } else {
         result = Vita_CardLoadFrom(prompt_port, prompt_name);
         Status(cursor, LoadResult(result)); /* loading closes the pause screen */
@@ -582,7 +607,7 @@ static void PageInput(int pressed) {
             PageAction(0); /* Left changes the setting there, as Right does */
             return;
         }
-        selected = page == PAGE_SAVE ? ROW_QUICK_SAVE : ROW_QUICK_LOAD;
+        selected = page == PAGE_SAVE ? MAIN_QUICK_SAVE : MAIN_QUICK_LOAD;
         page = PAGE_MAIN;
         armed_entry = -1;
         status = NULL;
@@ -673,26 +698,96 @@ static void DrawPage(void) {
     Print(PAGE_X, HINT_Y, 110, 110, 110, "SQUARE ERASE  L1 R1 CARD  LEFT BACK");
 }
 
+/* ===== the settings' page ===== */
+
+static void OpenSettings(void) {
+    Vita_GeometryGet(&textures_on, &geometry_on); /* as the game set it up */
+    page = PAGE_SETTINGS;
+    status = NULL;
+}
+
+/* Left -1, Right, Cross or Circle +1 on the selected setting */
+static void ChangeSetting(int step) {
+    Row* r = &settings[setting];
+    int old = *r->value, index = old - r->base;
+    if (setting == SET_AUTOSAVE) {
+        /* as on the save page: turning it on may ask first */
+        if (vita_autosave) {
+            TurnAutosave(0);
+        } else if (!Ask(PROMPT_TURN_ON, 0, NULL)) {
+            TurnAutosave(1);
+        }
+        return;
+    }
+    index = ((index + step) % r->count + r->count) % r->count;
+    *r->value = index + r->base;
+    if (setting == SET_GEOMETRY || setting == SET_TEXTURES) {
+        /* set up again at once; refused (the corrected textures' programs
+         * could not be loaded): as it was */
+        if (!MgsTextureCorrectionConfigure(textures_on, geometry_on, 0)) {
+            *r->value = old;
+            Status(setting, "UNAVAILABLE");
+            return;
+        }
+    }
+    changed = 1;
+}
+
+static void SettingsInput(int pressed) {
+    if (pressed & KEY_BACK) {
+        selected = MAIN_SETTINGS;
+        page = PAGE_MAIN;
+        status = NULL;
+        return;
+    }
+    if (pressed & (KEY_UP | KEY_DOWN)) {
+        setting = (setting + (pressed & KEY_UP ? SET_COUNT - 1 : 1)) % SET_COUNT;
+    }
+    if (pressed & KEY_LEFT) {
+        ChangeSetting(-1);
+    } else if (pressed & (KEY_RIGHT | KEY_OK)) {
+        ChangeSetting(1);
+    }
+}
+
+static void DrawSettings(void) {
+    for (int i = 0; i < SET_COUNT; ++i) {
+        const Row* r = &settings[i];
+        int y = TOP + i * SET_LINE, on = i == setting, index = *r->value - r->base;
+        const char* value = index >= 0 && index < r->count ? r->names[index] : "?";
+        if (status && status_row == i) {
+            value = status;
+        }
+        Print(SET_LABEL_X, y, on ? 220 : 130, on ? 220 : 130, on ? 220 : 130, r->label);
+        Print(SET_VALUE_X, y, on ? 130 : 80, on ? 230 : 150, on ? 170 : 110, value);
+    }
+    Print(SET_LABEL_X, HINT_Y, 110, 110, 110, "TRIANGLE BACK");
+}
+
 /* ===== the main page ===== */
 
 static void Run(int row) {
     int result;
-    if (row == ROW_QUICK_LOAD && Vita_CardCurrentPort() >= 0 &&
+    if (row == MAIN_SETTINGS) {
+        OpenSettings();
+        return;
+    }
+    if (row == MAIN_QUICK_LOAD && Vita_CardCurrentPort() >= 0 &&
         Ask(PROMPT_QUICK_LOAD, Vita_CardCurrentPort(), Vita_CardCurrentName())) {
         return; /* the question confirms it */
     }
-    if ((row == ROW_QUICK_LOAD || row == ROW_TITLE) && armed != row) {
+    if ((row == MAIN_QUICK_LOAD || row == MAIN_TITLE) && armed != row) {
         armed = row; /* a second press does it */
         Status(row, "PRESS AGAIN");
         return;
     }
     armed = -1;
     switch (row) {
-    case ROW_QUICK_SAVE:
+    case MAIN_QUICK_SAVE:
         result = Vita_CardQuickSave();
         Status(row, SaveResult(result));
         break;
-    case ROW_QUICK_LOAD:
+    case MAIN_QUICK_LOAD:
         result = Vita_CardQuickLoad();
         Status(row, LoadResult(result));
         break;
@@ -703,11 +798,9 @@ static void Run(int row) {
 }
 
 static void Draw(void) {
-    for (int i = 0; i < ROW_COUNT; ++i) {
-        const Row* r = &rows[i];
-        int y = TOP + i * LINE + (i >= ROW_QUICK_SAVE ? ACTIONS_GAP : 0);
+    for (int i = 0; i < MAIN_COUNT; ++i) {
+        int y = TOP + i * LINE + (i >= MAIN_QUICK_SAVE ? ACTIONS_GAP : 0);
         int on = i == selected, cr, cg, cb;
-        const char* value = NULL;
         if (i == armed) {
             cr = 240, cg = 120, cb = 100;
         } else if (on) {
@@ -715,19 +808,13 @@ static void Draw(void) {
         } else {
             cr = cg = cb = 130;
         }
-        Print(LABEL_X, y, cr, cg, cb, r->label);
-        if (i == ROW_QUICK_SAVE || i == ROW_QUICK_LOAD) {
+        Print(LABEL_X, y, cr, cg, cb, main_labels[i]);
+        if (i != MAIN_TITLE) {
             /* Right opens its page */
             MENU_Triangle(MARK_X, y, MARK_X, y + 6, MARK_X + 4, y + 3, cr, cg, cb);
         }
-        if (r->value) {
-            int index = *r->value - r->base;
-            value = index >= 0 && index < r->count ? r->names[index] : "?";
-        } else if (status && status_row == i) {
-            value = status;
-        }
-        if (value) {
-            Print(VALUE_X, y, on ? 130 : 80, on ? 230 : 150, on ? 170 : 110, value);
+        if (status && status_row == i) {
+            Print(VALUE_X, y, on ? 130 : 80, on ? 230 : 150, on ? 170 : 110, status);
         }
     }
 }
@@ -792,25 +879,22 @@ void Vita_PauseFrame(int paused, unsigned int game_press) {
         if (!ask_open && prompt != PROMPT_NONE) {
             Answer(ask_result);
         }
+    } else if (page == PAGE_SETTINGS) {
+        SettingsInput(pressed);
     } else if (page != PAGE_MAIN) {
         PageInput(pressed);
     } else {
         if (pressed & (KEY_UP | KEY_DOWN)) {
-            selected = (selected + (pressed & KEY_UP ? ROW_COUNT - 1 : 1)) % ROW_COUNT;
+            selected = (selected + (pressed & KEY_UP ? MAIN_COUNT - 1 : 1)) % MAIN_COUNT;
             armed = -1;
         }
-        if ((pressed & KEY_RIGHT) && (selected == ROW_QUICK_SAVE || selected == ROW_QUICK_LOAD)) {
-            OpenPage(selected == ROW_QUICK_SAVE ? PAGE_SAVE : PAGE_LOAD);
-        } else if (pressed & (KEY_LEFT | KEY_RIGHT | KEY_OK)) {
-            Row* r = &rows[selected];
-            if (r->value) {
-                int index = *r->value - r->base, step = pressed & KEY_LEFT ? -1 : 1;
-                index = ((index + step) % r->count + r->count) % r->count;
-                *r->value = index + r->base;
-                changed = 1;
-            } else if (pressed & KEY_OK) {
-                Run(selected);
-            }
+        if ((pressed & KEY_RIGHT) && selected == MAIN_SETTINGS) {
+            OpenSettings();
+        } else if ((pressed & KEY_RIGHT) &&
+                   (selected == MAIN_QUICK_SAVE || selected == MAIN_QUICK_LOAD)) {
+            OpenPage(selected == MAIN_QUICK_SAVE ? PAGE_SAVE : PAGE_LOAD);
+        } else if (pressed & KEY_OK) {
+            Run(selected);
         }
     }
     if (status_frames > 0 && --status_frames == 0) {
@@ -818,6 +902,8 @@ void Vita_PauseFrame(int paused, unsigned int game_press) {
     }
     if (ask_open) {
         DrawAsk();
+    } else if (page == PAGE_SETTINGS) {
+        DrawSettings();
     } else if (page != PAGE_MAIN) {
         DrawPage();
     } else {

@@ -347,7 +347,10 @@ static PsyzGeometryCallback geom_callback;
 static bool geom_precision, geom_textures; /* what the game enabled */
 /* "geometry N" (A/B tests): bit 0 precision, bit 1 textures, of those
  * enabled; 4 no lookups at DrawOTag, 8 the game side's counts and timings,
- * 16 thin faces drawn (vita_texture_correction.c, --vita-geometry-thin-faces) */
+ * thin faces (vita_texture_correction.c, --vita-geometry-thin-faces=N) 16
+ * drawn everywhere, 128 on the characters, 64 on Snake only, none of them
+ * culled everywhere; 32 the culled faces of parent models without geometry
+ * (the earlier behaviour: cracks at the joints of characters) */
 static int geom_debug = 3;
 /* RE:INTEGRAL's channel state (mgs_video.c): the projected geometry serves
  * the world channel only, not screen-aligned 2D nor framebuffer effects */
@@ -4499,12 +4502,17 @@ void Vita_RenderCommand(const char* cmd) {
     } else if (strncmp(cmd, "geometry", 8) == 0) {
         /* A/B tests of RE:INTEGRAL's projected geometry (bits: see geom_debug) */
         extern volatile int vita_geometry_lookups, vita_geometry_profile;
+        extern volatile int vita_geometry_keep_culled;
         extern int vita_geometry_thin_faces;
         FlushBatch();
         geom_debug = atoi(cmd + 8);
         vita_geometry_lookups = !(geom_debug & 4);
         vita_geometry_profile = (geom_debug & 8) != 0;
-        vita_geometry_thin_faces = (geom_debug & 16) != 0;
+        vita_geometry_thin_faces = geom_debug & 16    ? 3
+                                   : geom_debug & 128 ? 2
+                                   : geom_debug & 64  ? 1
+                                                      : 0;
+        vita_geometry_keep_culled = !(geom_debug & 32);
         printf("[gpu] projected geometry: precision %s, texture correction %s\n",
                geom_precision && (geom_debug & 1) ? "on" : "off", UseWPrograms() ? "on" : "off");
     } else if (strncmp(cmd, "fbpoly", 6) == 0) {

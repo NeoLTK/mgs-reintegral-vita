@@ -18,10 +18,12 @@
 #                          PS1's polygon jitter (RE:INTEGRAL's subpixel geometry)
 # --texture-correction     perspective-correct textures on models, without the PS1's
 #                          texture warping
-# --vita-geometry-thin-faces  with --geometry-precision: also draw the faces that
-#                          collapse to a line in whole pixels, as RE:INTEGRAL does on PC
-#                          (the PS1 culls them): no notch on silhouettes, but up to
-#                          5 fps less in the heaviest scenes at 3x
+# --vita-geometry-thin-faces=N  with --geometry-precision, the faces that collapse to
+#                          a line in whole pixels: 0 culled as on the PS1, 1 drawn on
+#                          Snake only, 2 on Snake and the other characters (the
+#                          default: no hairline at their joints), 3 everywhere as
+#                          RE:INTEGRAL does on PC (up to 5 fps less in the heaviest
+#                          scenes at 3x); without a value: 3
 # --vita-no-core3          the log writer and the audio mixer stay on cores 2 and 1 (by
 #                          default they move to the system core 3 when the CapUnlocker
 #                          plugin allows it)
@@ -44,7 +46,9 @@
 #                          replaced each time
 # --vita-no-double-tap     no double taps in game (by default, on the left of the front
 #                          screen's centre they cycle the views, on its right the follow)
-# The pause menu (Start) changes these in game and writes them back here.
+# The pause menu's SETTINGS (Start) change --geometry-precision, --texture-correction,
+# --vita-geometry-thin-faces and the options from --vita-l2r2-rear to here in game, and
+# write them back here.
 #
 # --vita-stealth           for tests: the stealth camouflage in the inventory at every
 #                          area, a loaded game included (saving keeps it in the save)

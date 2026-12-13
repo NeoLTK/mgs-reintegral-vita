@@ -109,6 +109,14 @@ void Vita_Notice(const char* title, const char* text);
 /* Continue's save needs Disc 2, which is not there: said on the title screen */
 void Vita_NoticeDiscTwo(void);
 
+/* vita_texture_correction.c: RE:INTEGRAL's precise geometry as set up last
+ * (MgsTextureCorrectionConfigure: at start, or by the pause menu's settings) */
+void Vita_GeometryGet(int* textures, int* precision);
+/* faces collapsing to a line in whole pixels, with subpixel geometry: 0
+ * culled as on the PS1, 1 drawn on Snake, 2 on Snake and the other
+ * characters, 3 everywhere */
+extern int vita_geometry_thin_faces;
+
 /* vita_main.c: light threads may move to the system's core (core 3), which
  * the kernel grants a game only with the CapUnlocker plugin; vita_log.c */
 extern int vita_core3;
