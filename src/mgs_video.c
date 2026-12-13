@@ -15,8 +15,11 @@ static unsigned view_numerator = 1, view_denominator = 1;
 static int widescreen, frame_active, frame_centre, capture_output, movie_active;
 static int codec_active, menu_stage;
 /* the frame state as the GPU sees it: set in order with the GPU queue, read
- * by the custom command handler (on the GPU thread when there is one) */
-static int render_frame_active, render_frame_centre;
+ * by the custom command handler (on the GPU thread when there is one).
+ * render_frame_original: the frame is in the original 4:3 (a movie, the
+ * Codec, a menu stage) as when its drawing began, not as the game thread has
+ * it now (the Codec opens while the GPU thread still draws the world). */
+static int render_frame_active, render_frame_centre, render_frame_original;
 
 /* PSY-Z hosts with a GPU thread run fn(copy of arg) after everything queued;
  * 0 when queued (weak: absent elsewhere, fn then runs at once) */
@@ -27,11 +30,12 @@ static void SetRenderFrameState(void *arg)
     const int *state = arg;
     render_frame_active = state[0];
     render_frame_centre = state[1];
+    render_frame_original = state[2];
 }
 
 static void QueueFrameState(int active, int centre)
 {
-    int state[2] = {active, centre};
+    int state[3] = {active, centre, movie_active || codec_active || menu_stage};
     if (!Psyz_GpuRunOrdered || Psyz_GpuRunOrdered(SetRenderFrameState, state, sizeof(state)) != 0)
         SetRenderFrameState(state);
 }
@@ -92,13 +96,12 @@ static unsigned GreatestCommonDivisor(unsigned first, unsigned second)
     return first;
 }
 
-static int SetChannelTransform(int mode, int centre)
+static int SetChannelTransform(int mode, int centre, int original)
 {
-    int original = movie_active || codec_active || menu_stage;
     if (Psyz_GpuSetFramebufferSampling(mode == MGS_VIDEO_CANVAS) != 0 ||
         Psyz_GpuSetTextureAlignment(mode != MGS_VIDEO_WORLD || original) != 0)
         return 0;
-    if (mode == MGS_VIDEO_CANVAS || !widescreen || movie_active || codec_active || menu_stage)
+    if (mode == MGS_VIDEO_CANVAS || !widescreen || original)
         return Psyz_GpuSetFrameTransform(1, 1, centre, 0) == 0;
     /* the same scale about the frame's right edge instead of its centre:
        what touched the edge of the 4:3 frame touches the edge of the screen */
@@ -124,7 +127,8 @@ static int VideoCommand(const u_long *words, int available, void *userdata)
 #endif
     if (mode == MGS_VIDEO_WATER_CANVAS) mode = MGS_VIDEO_CANVAS;
     if (mode == MGS_VIDEO_TEXT_CARD) mode = MGS_VIDEO_HUD;
-    if (render_frame_active && !SetChannelTransform(mode, render_frame_centre))
+    if (render_frame_active &&
+        !SetChannelTransform(mode, render_frame_centre, render_frame_original))
         return -1;
     return 1;
 }
@@ -270,7 +274,7 @@ void MgsVideoBeginFrame(int which)
     frame_centre = which * FRAME_WIDTH + FRAME_WIDTH / 2;
     frame_active = 1;
     QueueFrameState(1, frame_centre);
-    if (!SetChannelTransform(0, frame_centre)) {
+    if (!SetChannelTransform(0, frame_centre, movie_active || codec_active || menu_stage)) {
         fputs("Renderer cannot begin widescreen frame.\n", stderr);
         exit(EXIT_FAILURE);
     }

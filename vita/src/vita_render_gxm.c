@@ -2303,6 +2303,89 @@ static void BeforeFbWrite(int x0, int y0, int x1, int y1, bool samples_fb) {
     }
 }
 
+/* ===== the presentation of the picture shown =====
+ * The game asks for the original 4:3 (a movie, the Codec, a menu stage) or
+ * for 16:9 in the frame where it changes, before it draws anything for it:
+ * the Codec opens with the world's last picture still shown, two or three
+ * frames without drawing (DG_UnDrawFrameCount), and that picture, drawn for
+ * 16:9, was shown squeezed into 4:3 (the Codec's last one stretched as it
+ * closes). Each change of presentation starts a generation; VRAM writes stamp
+ * the 32x32 cells they touch with it, and a present shows the displayed area
+ * with the presentation of the generation that last wrote most of its cells
+ * (see PresentationShow). */
+#define PRES_CELL_SHIFT 5
+#define PRES_HISTORY 8
+typedef struct {
+    unsigned w, h, rows;
+} Presentation;
+static uint8_t pres_cells[VRAM_H >> PRES_CELL_SHIFT][VRAM_W >> PRES_CELL_SHIFT];
+static unsigned pres_gen; /* generation of the latest request */
+static Presentation pres_history[PRES_HISTORY]; /* by generation % PRES_HISTORY */
+static Presentation pres_shown;                 /* the one applied to the presents */
+static int pres_log_presents; /* presents still to log after a change */
+
+static void PresentationMark(int x0, int y0, int x1, int y1) {
+    uint8_t g = (uint8_t)pres_gen;
+    x0 = SDL_max(x0, 0) >> PRES_CELL_SHIFT;
+    y0 = SDL_max(y0, 0) >> PRES_CELL_SHIFT;
+    x1 = SDL_min(x1, VRAM_W - 1) >> PRES_CELL_SHIFT;
+    y1 = SDL_min(y1, VRAM_H - 1) >> PRES_CELL_SHIFT;
+    for (int cy = y0; cy <= y1; ++cy) {
+        for (int cx = x0; cx <= x1; ++cx) {
+            pres_cells[cy][cx] = g;
+        }
+    }
+}
+
+/* a request, in the order of the drawing (on the GPU thread when there is
+ * one): a new generation if it changes the presentation */
+static void PresentationRequest(unsigned w, unsigned h, unsigned rows) {
+    const Presentation* last = &pres_history[pres_gen % PRES_HISTORY];
+    if (last->w == w && last->h == h && last->rows == rows) {
+        return;
+    }
+    pres_gen++;
+    pres_history[pres_gen % PRES_HISTORY] = (Presentation){w, h, rows};
+    printf("[gpu] presentation %u:%u (rows %u) requested, generation %u\n", w, h, rows, pres_gen);
+    pres_log_presents = 8;
+}
+
+/* before a present of the w x h area at x, y: the presentation of the
+ * generation that last wrote most of its cells (a cell older than the
+ * history counts as the latest) */
+static void PresentationShow(int x, int y, int w, int h) {
+    unsigned count[PRES_HISTORY] = {0};
+    unsigned best = 0;
+    int cx0 = SDL_max(x, 0) >> PRES_CELL_SHIFT, cy0 = SDL_max(y, 0) >> PRES_CELL_SHIFT;
+    int cx1 = SDL_min(x + w - 1, VRAM_W - 1) >> PRES_CELL_SHIFT;
+    int cy1 = SDL_min(y + h - 1, VRAM_H - 1) >> PRES_CELL_SHIFT;
+    unsigned gen;
+    const Presentation* p;
+    for (int cy = cy0; cy <= cy1; ++cy) {
+        for (int cx = cx0; cx <= cx1; ++cx) {
+            unsigned age = (uint8_t)((uint8_t)pres_gen - pres_cells[cy][cx]);
+            count[age < PRES_HISTORY && age <= pres_gen ? age : 0]++;
+        }
+    }
+    for (unsigned age = 1; age < PRES_HISTORY; ++age) {
+        if (count[age] > count[best]) {
+            best = age;
+        }
+    }
+    gen = pres_gen - best;
+    p = &pres_history[gen % PRES_HISTORY];
+    if (pres_log_presents > 0) {
+        pres_log_presents--;
+        printf("[gpu] present: display %d,%d drawn under generation %u (%u of %u cells), shown in "
+               "%u:%u\n",
+               x, y, gen, count[best], (unsigned)((cx1 - cx0 + 1) * (cy1 - cy0 + 1)), p->w, p->h);
+    }
+    if (p->w != pres_shown.w || p->h != pres_shown.h || p->rows != pres_shown.rows) {
+        Sdl3Common_SetPresentationNow(p->w, p->h, p->rows);
+        pres_shown = *p;
+    }
+}
+
 static void BeforeDraw(float fx0, float fy0, float fx1, float fy1, bool samples_fb) {
     int x0, y0, x1, y1;
     DrawnRect(fx0, fy0, fx1, fy1, &x0, &y0, &x1, &y1);
@@ -2314,6 +2397,7 @@ static void MarkDrawn(float fx0, float fy0, float fx1, float fy1) {
     DrawnRect(fx0, fy0, fx1, fy1, &x0, &y0, &x1, &y1);
     TilesMark(gpu_dirty, x0, y0, x1, y1);
     SceneMark(x0, y0, x1, y1);
+    PresentationMark(x0, y0, x1, y1);
     if (fbread_pending) {
         if (marking_fb_polygon && war_near && fbread_py0 >= y0 - 4 && fbread_py1 <= y1 + 4 &&
             fbread_px0 >= x0 - 4 && fbread_px1 <= x1 + 4) {
@@ -3751,6 +3835,7 @@ static void XferLoadImage(PS1_RECT* rect, u_long* p) {
     }
     stats.load_px += (unsigned)(w * h);
     TraceTransfer("load", x, y, w, h);
+    PresentationMark(x, y, x + w - 1, y + h - 1);
     if (set_mask || check_mask) {
         Resolve(x, y, x + w - 1, y + h - 1); /* the mask test reads the target */
     }
@@ -3986,6 +4071,7 @@ static void XferMoveImage(PS1_RECT* rect, unsigned int x, unsigned int y) {
     if (Tracing()) {
         TraceLine("[trace] move %d,%d %dx%d -> %d,%d\n", src_x, src_y, w, h, dst_x, dst_y);
     }
+    PresentationMark(dst_x, dst_y, dst_x + w - 1, dst_y + h - 1);
     /* the mask rules and overlapping rectangles stay on the CPU */
     if (!set_mask && !check_mask &&
         (src_x + w <= dst_x || dst_x + w <= src_x || src_y + h <= dst_y ||
@@ -4043,6 +4129,7 @@ static void XferClearImage(PS1_RECT* rect, u_char r, u_char g, u_char b) {
     }
     stats.clear_px += (unsigned)(w * h);
     TraceTransfer("clear", x, y, w, h);
+    PresentationMark(x, y, x + w - 1, y + h - 1);
     PrepareCpuWrite(x, y, x + w - 1, y + h - 1);
     for (int row = 0; row < h; ++row) {
         uint16_t* out = vram_cpu + (size_t)(y + row) * VRAM_W + x;
@@ -4481,6 +4568,8 @@ static void PlatformBackend_Present(void) {
                       SCREEN_H * 0.5f, 0.5f, 0.5f);
     SetFixedState();
     sceGxmSetVertexProgram(context, present_vp);
+    PresentationShow(display_area.x, display_area.y, SDL_min(display_size.x, VRAM_W),
+                     display_size.y);
     if (present_clear || !disp_on || debug_show_vram ||
         GetCurrentGameAspectRatio(display_size.x, display_size.y) !=
             (float)SCREEN_W / (float)SCREEN_H) {
@@ -4621,9 +4710,10 @@ static unsigned char* AllocRgb888Region(int x0, int y0, int w, int h) {
 
 static void PresentationOnGpuThread(void* arg) {
     const unsigned* a = arg;
-    Sdl3Common_SetPresentationNow(a[0], a[1], a[2]);
+    PresentationRequest(a[0], a[1], a[2]);
 }
 
+/* applied to the pictures drawn after it (see PresentationShow) */
 int Psyz_VideoSetPresentation(unsigned width, unsigned height, unsigned source_height) {
     bool reset = !width && !height && !source_height;
     if (!reset && (!width || !height || !source_height || width > 16384 || height > 16384 ||
@@ -4635,7 +4725,8 @@ int Psyz_VideoSetPresentation(unsigned width, unsigned height, unsigned source_h
         Vita_GpuThreadCall(PresentationOnGpuThread, a, sizeof(a), false);
         return 0;
     }
-    return Sdl3Common_SetPresentationNow(width, height, source_height);
+    PresentationRequest(width, height, source_height);
+    return 0;
 }
 
 /* captures: on the GPU thread, the game thread waiting for the pixels */
