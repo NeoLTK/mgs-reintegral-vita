@@ -222,6 +222,9 @@ The PlayStation layout on the Vita's buttons, L1/R1 on the shoulder buttons.
   the torture, on the rope down the tower, in the jeep of the escape), the
   game's own camera stays. The scenery was built for the original cameras:
   expect holes and missing walls.
+- **Codec:** hold Triangle to go through the lines that can be skipped, as if
+  Cross were pressed on each (RE:INTEGRAL's Codec turbo, on by default in its
+  PC launcher); save screens and questions keep their own buttons.
 - **Pause menu:** under PAUSE (Start): SETTINGS, QUICK SAVE, QUICK LOAD and
   MAIN MENU, chosen with the D-pad or the left stick, Cross or Circle to
   confirm. SETTINGS (Right, Cross or Circle) lists what can change in game,

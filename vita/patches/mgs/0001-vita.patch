@@ -2022,7 +2022,7 @@ index b6f487667d1008cf9a904d720123dab4de52a39e..e77f6d4550fe3eeca751f20833fbf9be
  
  #ifdef MGS_NATIVE
 diff --git a/source/menu/radio.c b/source/menu/radio.c
-index b5fac3114b2d656faa9033078310a00a8b62d74f..19674322bf701899a8acec268dba87736c159c27 100644
+index b5fac3114b2d656faa9033078310a00a8b62d74f..23f75373f19bcfbd9e169e6ffdcca5499c74f482 100644
 --- a/source/menu/radio.c
 +++ b/source/menu/radio.c
 @@ -4,6 +4,8 @@
@@ -2034,7 +2034,20 @@ index b5fac3114b2d656faa9033078310a00a8b62d74f..19674322bf701899a8acec268dba8773
  #endif
  #include <stdlib.h>
  #include <sys/types.h>
-@@ -32,6 +34,26 @@ static int ReiCodecTurboHeld(unsigned short status, int flags)
+@@ -25,13 +27,39 @@ static int ReiCodecTurboHeld(unsigned short status, int flags)
+     static int enabled = -1;
+     if (enabled < 0)
+     {
++#ifdef __vita__
++        /* no launcher sets REI_CODEC_TURBO on the PS Vita: on, as the
++           launcher's default */
++        enabled = 1;
++#else
+         const char *option = getenv("REI_CODEC_TURBO");
+         enabled = option && option[0] == '1' && option[1] == '\0';
++#endif
+     }
+     return enabled && (status & PAD_TRIANGLE) && !(flags & 1);
  }
  #endif
  
@@ -2061,7 +2074,7 @@ index b5fac3114b2d656faa9033078310a00a8b62d74f..19674322bf701899a8acec268dba8773
  #ifdef MGS_GODOT_SCENE
  #include "mgs_godot_codec.h"
  #include "mgs_godot_codec_actions.h"
-@@ -1378,6 +1400,9 @@ skip_fading:
+@@ -1378,6 +1406,9 @@ skip_fading:
              if (!(pCharaStruct2->field_18 & 1) && (CODEC_IS(MGS_CODEC_SKIP) || (pPad->release & PAD_CROSS)
  #ifdef MGS_NATIVE
                  || ReiCodecTurboHeld(pPad->status, pCharaStruct2->field_18)
@@ -2071,7 +2084,7 @@ index b5fac3114b2d656faa9033078310a00a8b62d74f..19674322bf701899a8acec268dba8773
  #endif
                  ))
              {
-@@ -1412,11 +1437,17 @@ skip_fading:
+@@ -1412,11 +1443,17 @@ skip_fading:
                      if (subtitles == NULL)
                      {
                          sub_80041118(work);
@@ -2089,7 +2102,7 @@ index b5fac3114b2d656faa9033078310a00a8b62d74f..19674322bf701899a8acec268dba8773
                          if (MgsLanguageStreamActive())
                              menu_radio_codec_helper__helper13_800410E4(work, subtitles);
                          else
-@@ -1425,6 +1456,10 @@ skip_fading:
+@@ -1425,6 +1462,10 @@ skip_fading:
                      }
                      pCharaStruct2->field_10_subtitles = subtitles;
                  }
