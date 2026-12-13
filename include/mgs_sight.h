@@ -5,5 +5,6 @@
 
 size_t MgsSightCopyPacket(void *destination, size_t capacity,
                          const void *source, size_t available);
+void MgsSightWiden(void *packet, int extend);
 
 #endif

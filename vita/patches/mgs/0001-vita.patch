@@ -2154,3 +2154,76 @@ index 546dc0fba87b56d71a70508868c096147e5c7e9b..a5d28cde8d35175bb677bdaba9b4fcb5
          }
      }
  
+diff --git a/source/thing/sight.c b/source/thing/sight.c
+index 77d021d49eb91de48a14d46896e1544dd082ee59..eeaa7f3d84c303ee8c78ae79340b47b256419512 100644
+--- a/source/thing/sight.c
++++ b/source/thing/sight.c
+@@ -6,6 +6,7 @@
+ 
+ #ifdef MGS_NATIVE
+ #include "mgs_sight.h"
++#include "mgs_video.h"
+ #endif
+ 
+ #include <sys/types.h>
+@@ -92,6 +93,7 @@ typedef struct _Work
+ #ifdef MGS_NATIVE
+     char                     *nativePrimitiveDoubleBuffer[2];
+     int                       nativePrimitiveBufferSize;
++    DR_TPAGE                  nativeModes[2][2]; /* wide screen: before and after the sight */
+ #endif
+     int                       field_40;
+     DR_TPAGE                 *tPageDoubleBuffer[2];
+@@ -403,6 +405,7 @@ static void Act(Work *work)
+ #ifdef MGS_NATIVE
+     char                     *nativePacket = work->nativePrimitiveDoubleBuffer[GV_Clock];
+     size_t                    nativeAvailable = work->nativePrimitiveBufferSize;
++    int                       widen = 0;
+ #endif
+ 
+     if (work->itemId != *work->itemEquippedIndicator)
+@@ -485,6 +488,20 @@ static void Act(Work *work)
+     }
+ #endif
+ 
++#ifdef MGS_NATIVE
++    /* on a wide screen the sight is drawn over the whole width at the HUD's
++       scale (MGS_VIDEO_HUD_WIDE), what touches the sides of the 4:3 frame
++       moved out to the screen's edges (MgsSightWiden): the HUD's own clip
++       stopped the masks at the 4:3 frame, the world showing beside them.
++       Added first, drawn last: back to the HUD for the rest of the channel. */
++    widen = MgsVideoHalfWidth() - 160;
++    if (widen > 0)
++    {
++        MgsVideoSetDrawMode(&work->nativeModes[GV_Clock][1], MGS_VIDEO_HUD);
++        addPrim(ot, &work->nativeModes[GV_Clock][1]);
++    }
++#endif
++
+     while (--primCount >= 0)
+     {
+         primOffset = ancillaryInfo->primOffset;                 // 0x1(s5)
+@@ -538,6 +555,7 @@ static void Act(Work *work)
+                     GV_DestroyActor(&work->actor);
+                     return;
+                 }
++                MgsSightWiden(nativePacket, widen);
+                 addPrim(ot, nativePacket);
+                 nativePacket += size;
+                 nativeAvailable -= size;
+@@ -558,6 +576,15 @@ static void Act(Work *work)
+         }
+     }
+ 
++#ifdef MGS_NATIVE
++    if (widen > 0)
++    {
++        /* added last, drawn first: the sight over the whole width */
++        MgsVideoSetDrawMode(&work->nativeModes[GV_Clock][0], MGS_VIDEO_HUD_WIDE);
++        addPrim(ot, &work->nativeModes[GV_Clock][0]);
++    }
++#endif
++
+     if (work->frameCount < 0x7fff0000 && GV_PauseLevel == 0)
+     {
+         work->frameCount++;
