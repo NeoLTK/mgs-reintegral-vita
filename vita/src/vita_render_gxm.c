@@ -92,6 +92,7 @@ enum {
     PROG_TEX_PBLEND1, /* computed in its palette (GetBlendPalette); the program */
     PROG_TEX_PBLEND2, /* only samples */
     PROG_TEX_PBLEND3,
+    PROG_TEX_FBSELF, /* texels = the pixels covered, from the tile (see fb_self) */
     PROG_COUNT
 };
 #define IS_TEX_BLEND(prog) ((prog) >= PROG_TEX_BLEND0 && (prog) <= PROG_TEX_QBLEND3)
@@ -239,6 +240,7 @@ typedef struct {
     bool slow;
     int blend; /* PROG_TEX_BLEND*: 1 + the PS1 mode of its fixed-function
                 * blending (0: none, the program blends itself or not at all) */
+    bool optional; /* when it does not compile, the renderer goes on without it */
     const SceGxmProgram* gxp;
     SceGxmShaderPatcherId id;
     SceGxmFragmentProgram* fp;
@@ -363,6 +365,7 @@ static FragProgram programs[PROG_COUNT] = {
     [PROG_TEX_PBLEND1] = {"copy_f", copy_f_cg, false, 2},
     [PROG_TEX_PBLEND2] = {"copy_f", copy_f_cg, false, 3},
     [PROG_TEX_PBLEND3] = {"copy_f", copy_f_cg, false, 4},
+    [PROG_TEX_FBSELF] = {"tex_fbself_f", tex_fbself_f_cg, false, 0, true},
 };
 
 /* the same with w, for the batches of polygons whose textures are corrected
@@ -390,6 +393,7 @@ static FragProgram programs_w[PROG_COUNT] = {
     [PROG_TEX_PBLEND1] = {"copy_f", NULL, false, 2},
     [PROG_TEX_PBLEND2] = {"copy_f", NULL, false, 3},
     [PROG_TEX_PBLEND3] = {"copy_f", NULL, false, 4},
+    [PROG_TEX_FBSELF] = {"tex_fbself_f", NULL, false, 0, true},
 };
 static bool programs_w_ready;
 
@@ -459,7 +463,8 @@ static SceGxmColorSurface fb_window_surface;
  *   12 fixed-function blending (PROG_TEX_BLEND*, see fixed_blend)
  *   14 trimming the fixed-function blends (see trim_fixed)
  *   15 their B+F, B-F and B+F/4 with the PS1's 5-bit sums (ps1_add)
- *   16 their computation in palettes for flat primitives (pblend) */
+ *   16 their computation in palettes for flat primitives (pblend)
+ *   17 polygons sampling their own pixels read from the tile (fb_self) */
 static int ab_test, ab_phase;
 #define AB_ON(n) (ab_test == (n) && ab_phase)
 
@@ -564,6 +569,34 @@ static int fb_polygon_feedback = 1;
 static int16_t fbread_x0[VRAM_H], fbread_x1[VRAM_H];
 static int fbread_y0 = 0, fbread_y1 = VRAM_H - 1;
 static int war_mode = 1;
+/* "warnear 0|1" (on): the reads of a polygon that samples fb only within its
+ * own footprint (4 texels of margin) are not recorded. Its fragments read the
+ * texels of their own tile, which the GPU stores only once the tile's draws
+ * are done in order; a later draw can reach them only across a tile's edge,
+ * within those 4 texels. The stealth camouflage (equip/kogaku2.c: the texel
+ * 3/4 of the way from the screen's centre, on the same row) samples, in
+ * 16:9, within a pixel of where it draws, the frame being narrowed to 0.756.
+ * With guards close to Snake every guard polygon drawn after it ended the
+ * scene: 24 to 26 scenes a frame and about 35 fps, against 13 and 50 to 56
+ * fps without (2026-12-13). In 4:3 it samples up to 40 texels towards the
+ * centre and is recorded as before, like the memory card menus' rows (copied
+ * from a strip elsewhere) and the sprites of the intro's underwater ripple. */
+static int war_near = 1;
+/* "fbself 0|1" (on): a polygon of a 15-bit page that samples, at each vertex,
+ * within 2.5 texels of where the vertex is drawn takes the pixels it covers
+ * as its texels, read from the tile being drawn (PROG_TEX_FBSELF, see
+ * EmitOwnPixels), instead of sampling fb in memory. In 16:9 that is the
+ * stealth camouflage. Sampling fb made the scene end before it whenever the
+ * scene had drawn what it reads (a guard behind Snake), and its fragments
+ * near a tile's edge read the next tile, which the GPU may already have
+ * stored with the camouflage drawn: lines along the tiles' edges. The tile
+ * holds every earlier draw of the scene, as the PS1's VRAM, so the limbs'
+ * camouflage also sees what the others drew. "abtest 17": every other
+ * frame. */
+static int fb_self = 1;
+/* "outside 0|1" (on): polygons wholly outside the drawing area are dropped
+ * before their texels are prepared (see EmitTriangles) */
+static int skip_outside = 1;
 /* the fb rectangle sampled by the primitive being drawn: recorded by
  * MarkDrawn, once the primitive's scene has begun */
 static bool fbread_pending;
@@ -578,6 +611,9 @@ static struct {
     unsigned finishes, resolves, resolved_tiles, draws, window_breaks, footprint_opaque,
         fixed_blend;
     unsigned war_breaks; /* scenes ended by a draw over texels sampled from fb */
+    unsigned fb_reads_near; /* fb reads of polygons within their footprint, not recorded */
+    unsigned fb_self; /* polygons drawn with their own pixels as texels (fb_self) */
+    unsigned outside; /* polygons wholly outside the drawing area (skip_outside) */
     /* CPU writes staged (and their pixels), transfers into vram16 issued for
      * them, scenes ended for a draw sampling staged words */
     unsigned staged, staged_px, uploads, upload_breaks;
@@ -843,7 +879,7 @@ static bool LoadWPrograms(void) {
         FragProgram* p = &programs_w[i];
         p->gxp = p->source ? Vita_ShaderGet(p->name, p->source, VITA_SHADER_FRAGMENT)
                            : programs[i].gxp;
-        ok &= p->gxp != NULL;
+        ok &= p->gxp != NULL || p->optional;
     }
     Vita_ShaderReleaseCompiler();
     if (!ok) {
@@ -859,12 +895,19 @@ static bool LoadWPrograms(void) {
     }
     for (int i = 0; i < PROG_COUNT; ++i) {
         FragProgram* p = &programs_w[i];
+        if (!p->gxp || (!p->source && !programs[i].fp)) {
+            continue; /* optional, left out */
+        }
         if (p->source) {
             sceGxmShaderPatcherRegisterProgram(patcher, p->gxp, &p->id);
         } else {
             p->id = programs[i].id;
         }
         if (!CreateFragProgram(p, psx_v_w_gxp, fast_v_w_gxp)) {
+            if (p->optional) {
+                p->fp = NULL;
+                continue;
+            }
             return false;
         }
     }
@@ -886,6 +929,10 @@ static bool LoadPrograms(void) {
     for (int i = 0; i < PROG_COUNT; ++i) {
         programs[i].gxp =
             Vita_ShaderGet(programs[i].name, programs[i].source, VITA_SHADER_FRAGMENT);
+        if (!programs[i].gxp && programs[i].optional) {
+            ERRORF("fragment program %s did not compile: left out", programs[i].name);
+            continue;
+        }
         ok &= programs[i].gxp != NULL;
     }
     Vita_ShaderReleaseCompiler();
@@ -904,8 +951,15 @@ static bool LoadPrograms(void) {
         return false;
     }
     for (int i = 0; i < PROG_COUNT; ++i) {
+        if (!programs[i].gxp) {
+            continue; /* optional, left out */
+        }
         sceGxmShaderPatcherRegisterProgram(patcher, programs[i].gxp, &programs[i].id);
         if (!CreateFragProgram(&programs[i], psx_v_gxp, fast_v_gxp)) {
+            if (programs[i].optional) {
+                programs[i].fp = NULL;
+                continue;
+            }
             return false;
         }
     }
@@ -2256,7 +2310,12 @@ static void MarkDrawn(float fx0, float fy0, float fx1, float fy1) {
     TilesMark(gpu_dirty, x0, y0, x1, y1);
     SceneMark(x0, y0, x1, y1);
     if (fbread_pending) {
-        FbReadMark(fbread_px0, fbread_py0, fbread_px1, fbread_py1);
+        if (marking_fb_polygon && war_near && fbread_py0 >= y0 - 4 && fbread_py1 <= y1 + 4 &&
+            fbread_px0 >= x0 - 4 && fbread_px1 <= x1 + 4) {
+            stats.fb_reads_near++; /* within its footprint: see war_near */
+        } else {
+            FbReadMark(fbread_px0, fbread_py0, fbread_px1, fbread_py1);
+        }
         fbread_pending = false;
     }
 }
@@ -2811,6 +2870,80 @@ static float EmitTrimmedTriangle(const ClipVertex* a, const ClipVertex* b, const
     return area;
 }
 
+/* a polygon of a 15-bit page whose vertices sample within 2.5 texels of
+ * where they are drawn, its texels spreading as its pixels do (within a
+ * texel and 5 %: not a mosaic's small quads of one texel each) (see
+ * fb_self) */
+static bool SamplesOwnPixels(const PrimVertex* v, int count, uint16_t tpage) {
+    float pagex = (float)((tpage & 15) * 64), pagey = (float)(((tpage >> 4) & 1) * 256);
+    float x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y;
+    int u0 = v[0].u, u1 = v[0].u, v0 = v[0].v, v1 = v[0].v;
+    if (((tpage >> 7) & 3) < 2) {
+        return false;
+    }
+    for (int i = 0; i < count; ++i) {
+        if (fabsf(pagex + (float)v[i].u - v[i].x) > 2.5f ||
+            fabsf(pagey + (float)v[i].v - v[i].y) > 2.5f) {
+            return false;
+        }
+        x0 = SDL_min(x0, v[i].x);
+        x1 = SDL_max(x1, v[i].x);
+        y0 = SDL_min(y0, v[i].y);
+        y1 = SDL_max(y1, v[i].y);
+        u0 = SDL_min(u0, v[i].u);
+        u1 = SDL_max(u1, v[i].u);
+        v0 = SDL_min(v0, v[i].v);
+        v1 = SDL_max(v1, v[i].v);
+    }
+    return fabsf((float)(u1 - u0) - (x1 - x0)) <= 1.0f + 0.05f * (x1 - x0) &&
+           fabsf((float)(v1 - v0) - (y1 - y0)) <= 1.0f + 0.05f * (y1 - y0);
+}
+
+/* such a polygon, drawn with the pixels it covers as its texels: no fb
+ * sampling, so nothing to end the scene for (see fb_self) */
+static void EmitOwnPixels(PrimVertex* v, int count, bool raw, bool semi, uint16_t tpage,
+                          float fx0, float fy0, float fx1, float fy1, float offset) {
+    static const TexMap none = {false, 0.0f, 0.0f, 0.0f};
+    int pagex = (tpage & 15) * 64, pagey = ((tpage >> 4) & 1) * 256;
+    int umin = v[0].u, umax = v[0].u, vmin = v[0].v, vmax = v[0].v;
+    DrawState s = {PROG_TEX_FBSELF, VIEW_NONE, semi ? (uint8_t)((tpage >> 5) & 3) : BLEND_NONE,
+                   set_mask, check_mask, NULL, 0};
+    ClipVertex c[4];
+    for (int i = 1; i < count; ++i) {
+        umin = SDL_min(umin, v[i].u);
+        umax = SDL_max(umax, v[i].u);
+        vmin = SDL_min(vmin, v[i].v);
+        vmax = SDL_max(vmax, v[i].v);
+    }
+    if (MovesWrite(pagex + umin, pagey + vmin, SDL_min(pagex + umax, VRAM_W - 1), pagey + vmax)) {
+        FlushMoves(); /* a queued move writes the pixels it takes */
+    }
+    for (int i = 0; i < count; ++i) {
+        c[i].x = v[i].x + offset;
+        c[i].y = v[i].y + offset;
+        c[i].u = 0.0f;
+        c[i].v = 0.0f;
+        c[i].r = raw ? 128.0f : (float)v[i].r;
+        c[i].g = raw ? 128.0f : (float)v[i].g;
+        c[i].b = raw ? 128.0f : (float)v[i].b;
+        c[i].w = 1.0f;
+    }
+    if (semi) {
+        CountSemi(&s, true, VIEW_FB, PrimArea(v, count));
+    }
+    stats.fb_self++;
+    /* its writes count as those of the polygons sampling fb (see solid_x0) */
+    marking_fb_polygon = fb_polygon_feedback;
+    BeforeDraw(fx0, fy0, fx1, fy1, true);
+    UseState(&s);
+    EmitFastTriangle(&c[0], &c[1], &c[2], &none);
+    if (count == 4) {
+        EmitFastTriangle(&c[1], &c[3], &c[2], &none);
+    }
+    MarkDrawn(fx0, fy0, fx1, fy1);
+    marking_fb_polygon = false;
+}
+
 static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, bool semi,
                           bool gouraud, uint16_t tpage, uint16_t clut) {
     int minx = v[0].raw_x, maxx = v[0].raw_x, miny = v[0].raw_y, maxy = v[0].raw_y;
@@ -2832,6 +2965,19 @@ static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, boo
     /* the PS1 GPU drops polygons of 1024x512 or more */
     if (maxx - minx >= 1024 || maxy - miny >= 512) {
         return;
+    }
+    if (skip_outside) {
+        /* wholly outside the drawing area (EmitFastTriangle's test): it draws
+         * nothing, so it reads nothing either. The stealth camouflage's
+         * polygons below the screen, their texels clamped to its last row,
+         * made the scene end for reads of what was drawn there. */
+        float cx0, cy0, cx1, cy1;
+        ClipBounds(&cx0, &cy0, &cx1, &cy1);
+        if (fx1 + offset <= cx0 || fx0 + offset >= cx1 || fy1 + offset <= cy0 ||
+            fy0 + offset >= cy1) {
+            stats.outside++;
+            return;
+        }
     }
     if (!gouraud) {
         for (int i = 1; i < count; ++i) {
@@ -2877,6 +3023,11 @@ static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, boo
             semi_area[SEMI_SLOW] += PrimArea(v, count);
         }
         MarkDrawn(fx0, fy0, fx1, fy1);
+        return;
+    }
+    if (textured && programs[PROG_TEX_FBSELF].fp && (ab_test == 17 ? ab_phase != 0 : fb_self != 0) &&
+        SamplesOwnPixels(v, count, tpage)) {
+        EmitOwnPixels(v, count, raw, semi, tpage, fx0, fy0, fx1, fy1, offset);
         return;
     }
     {
@@ -4949,6 +5100,21 @@ void Vita_RenderCommand(const char* cmd) {
         war_mode = atoi(cmd + 8);
         printf("[gpu] draws over texels sampled from fb end the scene: %s\n",
                war_mode == 0 ? "never" : war_mode == 1 ? "unless they sample fb too" : "always");
+    } else if (strncmp(cmd, "warnear", 7) == 0) {
+        war_near = atoi(cmd + 7);
+        printf("[gpu] fb reads of polygons within their footprint %s\n",
+               war_near ? "not recorded" : "recorded");
+    } else if (strncmp(cmd, "outside", 7) == 0) {
+        skip_outside = atoi(cmd + 7);
+        printf("[gpu] polygons wholly outside the drawing area %s\n",
+               skip_outside ? "dropped first" : "prepared as before");
+    } else if (strncmp(cmd, "fbself", 6) == 0) {
+        FlushBatch();
+        fb_self = atoi(cmd + 6);
+        printf("[gpu] polygons sampling their own pixels: %s\n",
+               !programs[PROG_TEX_FBSELF].fp ? "program unavailable"
+               : fb_self                      ? "read from the tile"
+                                              : "sampled from fb");
     } else if (strncmp(cmd, "geometry", 8) == 0) {
         /* A/B tests of RE:INTEGRAL's projected geometry (bits: see geom_debug) */
         extern volatile int vita_geometry_lookups, vita_geometry_profile;
@@ -5020,9 +5186,12 @@ void Vita_RenderStatsReport(unsigned frames) {
            stats.move_px / frames, stats.clear_px / frames, stats.finishes,
            stats.resolves, stats.resolved_tiles);
     printf("[gpu] scene extent: %u of %u fb scenes within 640x256, widest to x %d, lowest to y %d;"
-           " %u window breaks; %.2f breaks per frame for draws over texels sampled from fb\n",
+           " %u window breaks; %.2f breaks per frame for draws over texels sampled from fb"
+           " (%u reads per frame within their footprint not recorded); %u polygons per frame"
+           " with their own pixels as texels, %u wholly outside the drawing area\n",
            extent_inside, extent_scenes, extent_xmax, extent_ymax, stats.window_breaks,
-           (double)stats.war_breaks / frames);
+           (double)stats.war_breaks / frames, stats.fb_reads_near / frames,
+           stats.fb_self / frames, stats.outside / frames);
     if (stats.staged || stats.uploads) {
         printf("[gpu] staged CPU writes: %u (%u px), transfers into vram16 %u, scenes ended "
                "for draws sampling them %u\n",
