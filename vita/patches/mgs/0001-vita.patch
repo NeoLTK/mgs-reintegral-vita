@@ -1204,6 +1204,32 @@ index e71e1af7c2642164da59d9c4ef01a8efc2f78d48..cb13f04fc2e25a74ec65ebaeeb0bfbbb
  
          for (n_models = objs->n_models; n_models > 0; obj++, n_models--)
          {
+diff --git a/source/libgv/actor.c b/source/libgv/actor.c
+index 4d8215a378a4c1dfc36e83e4f8121c6513959b3e..c299af1613c3ebc091dcc0fe4d4a86fb5ba2214a 100644
+--- a/source/libgv/actor.c
++++ b/source/libgv/actor.c
+@@ -172,6 +172,21 @@ void GV_ExecActorSystem( void )
+                 next = this->next;
+                 if ( ( act = this->act ) != NULL )
+                 {
++#ifdef MGS_NATIVE
++                    /* "actorprof N" (vita_profile.c): the actors whose
++                     * update takes N ms or more, by source file */
++                    extern int vita_actor_profile;
++                    if ( vita_actor_profile )
++                    {
++                        extern unsigned long long Vita_ProfileNow( void );
++                        extern void Vita_ActorTimed( const char *name, unsigned us );
++                        const char *name = this->filename;
++                        unsigned long long t0 = Vita_ProfileNow();
++                        act( this );
++                        Vita_ActorTimed( name, ( unsigned )( Vita_ProfileNow() - t0 ) );
++                    }
++                    else
++#endif
+                     act( this );
+                 }
+                 GM_CurrentMap = 0;
 diff --git a/source/menu/datasave.c b/source/menu/datasave.c
 index aa57dacd84d6308415ead80cc401ce34bae05c63..f608f35c9204c34e764be5de6de4410710d4597c 100644
 --- a/source/menu/datasave.c

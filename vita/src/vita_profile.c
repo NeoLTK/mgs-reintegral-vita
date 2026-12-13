@@ -4,8 +4,10 @@
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <psyz/audio.h>
+#include "vita_gpu_thread.h"
 #include "vita_port.h"
 #include "vita_profile.h"
 
@@ -47,6 +49,17 @@ static void CountGameCore(void) {
 }
 
 uint64_t Vita_ProfileNow(void) { return sceKernelGetProcessTimeWide(); }
+
+/* "actorprof N": the game's actors whose update takes N ms or more, by
+ * source file (libgv/actor.c GV_ExecActorSystem times each one while this is
+ * not 0) */
+int vita_actor_profile;
+
+void Vita_ActorTimed(const char* name, unsigned us) {
+    if (us >= (unsigned)vita_actor_profile * 1000u) {
+        printf("[actor] %s %.1f ms\n", name ? name : "?", us / 1000.0);
+    }
+}
 
 void Vita_ProfileAdd(int slot, uint64_t microseconds) {
     if (slot >= 0 && slot < VPROF_COUNT) {
@@ -101,6 +114,7 @@ void Vita_ProfileReport(const char* tag) {
         memset(game_cores, 0, sizeof(game_cores));
         game_moves = 0;
     }
+    Vita_GpuThreadCopyReport();
     Vita_RenderStatsReport(counts[VPROF_PRESENT]);
     for (int i = 0; i < VPROF_COUNT; ++i) {
         totals[i] = 0;
@@ -169,6 +183,15 @@ static void PollCommands(void) {
         printf("[cmd] %s\n", line);
         if (strcmp(line, "autosave") == 0) {
             Vita_AutosaveDebug();
+        } else if (strncmp(line, "actorprof", 9) == 0) {
+            vita_actor_profile = atoi(line + 9);
+            printf("[actor] actors of %d ms or more logged%s\n", vita_actor_profile,
+                   vita_actor_profile ? "" : ": off");
+        } else if (strncmp(line, "vramcopy", 8) == 0) {
+            vita_vram_copy = atoi(line + 8);
+            printf("[vram copy] %s\n", !(vita_vram_copy & 1) ? "off: StoreImage and DrawSync(0) wait"
+                                       : (vita_vram_copy & 2) ? "on, each answer checked"
+                                                              : "on");
         } else if (Vita_RenderCommand) {
             Vita_RenderCommand(line);
         }

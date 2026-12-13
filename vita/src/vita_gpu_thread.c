@@ -10,8 +10,9 @@
  *  - libgpu's addque2 (PutDrawEnv, LoadImage, StoreImage, MoveImage,
  *    ClearImage): the len bytes behind the first argument are copied, as the
  *    PS1 library does (a RECT or a packet on the caller's stack); LoadImage's
- *    pixels are copied too. StoreImage waits for its record: the game reads
- *    the pixels next.
+ *    pixels are copied too. StoreImage is answered from the game thread's
+ *    copy of the VRAM when that knows the words (see below), otherwise it
+ *    waits for its record: the game reads the pixels next.
  *  - DrawOTag: the ordering table and its packets are copied when it is
  *    called, as if the GPU read them at once. MGS draws a frame while the
  *    logic of the next one runs; on the PS1 the GPU is done within a few
@@ -28,8 +29,9 @@
  *  - DrawPrim's words, GP1 commands, renderer calls (frame transform,
  *    presentation, debug commands) as closures with copied arguments.
  *  - the presentation of each VSync(0); the game may be one frame ahead.
- * DrawSync(0) waits until every record has run; DrawSync(1) returns how many
- * are pending (MGS polls it in its VSync callback to pace its frames).
+ * DrawSync(0) returns at once (see the copy of the VRAM); DrawSync(1) returns
+ * how many records are pending (MGS polls it in its VSync callback to pace
+ * its frames).
  *
  * GXM is initialised on the game thread before the GPU thread starts, and
  * only the GPU thread uses it from then on. */
@@ -135,6 +137,12 @@ static SceKernelLwCondWork cond_work, cond_done;
 static SceUID thread = -1;
 static volatile SceUID render_tid = -1;
 static bool installed, started, failed;
+
+/* the game thread's copy of the VRAM (see that part below), allocated with
+ * the ring */
+#define VRAM_W 1024
+#define VRAM_H 512
+static uint16_t* vram_copy;
 
 static bool OnRenderThread(void) { return started && sceKernelGetThreadId() == render_tid; }
 
@@ -260,6 +268,10 @@ static bool Start(void) {
         failed = true;
         return false;
     }
+    vram_copy = malloc(VRAM_W * VRAM_H * 2);
+    if (!vram_copy) {
+        printf("[gpu thread] no memory for the copy of the VRAM: StoreImage waits\n");
+    }
     sceKernelCreateLwMutex(&mutex, "gpu_thread", 0, 0, NULL);
     sceKernelCreateLwCond(&cond_work, "gpu_work", 0, &mutex, NULL);
     sceKernelCreateLwCond(&cond_done, "gpu_done", 0, &mutex, NULL);
@@ -366,6 +378,298 @@ static void WaitPresents(uint32_t number) {
         }
     }
     sceKernelUnlockLwMutex(&mutex, 1);
+}
+
+/* ----- the game thread's copy of the VRAM -----
+ *
+ * StoreImage waited for its record, so for everything queued before it: the
+ * frame in flight and its presentation, which waits for the display while
+ * the GPU is behind. MGS's palette effects (takabe/palette.c, goggle.c,
+ * goggleir.c, sepia.c) read 30 rows of colour tables that way, two at a time,
+ * with a DrawSync(0) on each side: each shell that burst in the tank fight
+ * (s05a) held the game 30 to 40 ms.
+ *
+ * The game thread keeps a copy of the words whose value it knows: what
+ * LoadImage wrote and StoreImage read, until a command may change them. It
+ * follows the stream as the GPU thread will run it: a primitive draws within
+ * the drawing area (GP0 E3h-E4h, which the renderer clips to), a fill (GP0
+ * 02h, ClearImage) or a move (GP0 80h, MoveImage) writes its rectangle, and
+ * LoadImage under the mask rules (GP0 E6h) depends on the words already
+ * there. A StoreImage whose words are all known is answered from the copy,
+ * with nothing queued; the others wait as before, and the copy learns their
+ * words. The words are known by spans of 16 on a row.
+ *
+ * DrawSync(0) does not wait either: the game hands over copies of all it
+ * queues (packets, LoadImage's pixels), and StoreImage orders itself.
+ *
+ * "vramcopy N" (debug command): 0 as before (StoreImage and DrawSync(0)
+ * wait), 1 the copy answers (the default), 3 and each answer is checked
+ * against the renderer's words, which the game then gets. */
+
+#define CLAMP_INT(v, lo, hi) ((v) < (lo) ? (lo) : (v) > (hi) ? (hi) : (v))
+
+volatile int vita_vram_copy = 1;
+static uint64_t vram_known[VRAM_H]; /* bit s of a row: its words 16s to 16s+15 */
+/* the drawing area as the stream sets it (inclusive), from the renderer's
+ * initial one */
+static int area_x0, area_y0, area_x1 = VRAM_W - 1, area_y1 = VRAM_H - 1;
+static bool area_forgotten; /* its words are unknown already */
+static bool mask_rules;     /* GP0 E6h: set or check the mask bit */
+/* for the report: StoreImage answered, waited for, differing from the
+ * renderer ("vramcopy 3"), DrawSync(0) not waited for */
+static unsigned copy_answers, copy_waits, copy_differ, copy_syncs, copy_differ_total;
+static uint64_t copy_wait_us;
+
+/* bits first to last (none when last < first) */
+static uint64_t SpanBits(int first, int last) {
+    if (first > last) {
+        return 0;
+    }
+    return (last >= 63 ? ~0ull : (2ull << last) - 1) & ~((1ull << first) - 1);
+}
+
+static void ForgetAll(void) { memset(vram_known, 0, sizeof(vram_known)); }
+
+/* the words of a rectangle may change (inclusive bounds, clamped) */
+static void Forget(int x0, int y0, int x1, int y1) {
+    uint64_t keep;
+    x0 = x0 < 0 ? 0 : x0;
+    y0 = y0 < 0 ? 0 : y0;
+    x1 = x1 > VRAM_W - 1 ? VRAM_W - 1 : x1;
+    y1 = y1 > VRAM_H - 1 ? VRAM_H - 1 : y1;
+    if (x0 > x1 || y0 > y1) {
+        return;
+    }
+    keep = ~SpanBits(x0 >> 4, x1 >> 4);
+    for (int y = y0; y <= y1; ++y) {
+        vram_known[y] &= keep;
+    }
+}
+
+/* a rectangle as a RECT and GP0 02h give it */
+static void ForgetRect(int x, int y, int w, int h) { Forget(x, y, x + w - 1, y + h - 1); }
+
+/* GP0 80h: its destination (x and y, then w and h), clamped into the VRAM by
+ * the renderer */
+static void ForgetMove(uint32_t dst, uint32_t size) {
+    ForgetRect(CLAMP_INT((int16_t)dst, 0, VRAM_W - 1), CLAMP_INT((int16_t)(dst >> 16), 0, VRAM_H - 1),
+               (int16_t)size, (int16_t)(size >> 16));
+}
+
+/* what the next primitive may draw (an inverted area: its bounding box) */
+static void ForgetArea(void) {
+    Forget(area_x0 < area_x1 ? area_x0 : area_x1, area_y0 < area_y1 ? area_y0 : area_y1,
+           area_x0 < area_x1 ? area_x1 : area_x0, area_y0 < area_y1 ? area_y1 : area_y0);
+    area_forgotten = true;
+}
+
+/* the copy holds the words of a rectangle inside the VRAM: the spans it
+ * covers whole are known (the others stay as they were) */
+static void Learn(int x, int y, int w, int h) {
+    uint64_t bits = SpanBits((x + 15) >> 4, ((x + w) >> 4) - 1);
+    if (!bits) {
+        return;
+    }
+    for (int row = y; row < y + h; ++row) {
+        vram_known[row] |= bits;
+    }
+    area_forgotten = false; /* the next primitive may draw over them */
+}
+
+static bool Known(int x, int y, int w, int h) {
+    uint64_t bits = SpanBits(x >> 4, (x + w - 1) >> 4);
+    for (int row = y; row < y + h; ++row) {
+        if ((vram_known[row] & bits) != bits) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* the words a primitive takes, as vita_render_gxm.c's DrawPrimitive reads
+ * them: all of them, or what is left of the packet */
+static int PrimitiveWords(uint32_t code, int left) {
+    int textured = (code & 0x04) != 0, gouraud = (code & 0x10) != 0, words;
+    if (!(code & 0x40)) {
+        int count = (code & 0x08) ? 4 : 3;
+        words = 1 + count * (1 + textured) + (count - 1) * gouraud;
+    } else if (!(code & 0x20)) {
+        int points = (int)((code >> 2) & 3) + 1, padding = points != 1;
+        if (points == 1) {
+            points = 2;
+        }
+        words = 1 + points + (points - 1) * gouraud + padding;
+    } else {
+        words = 2 + textured + ((code & 0x18) == 0);
+    }
+    return words < left ? words : left;
+}
+
+/* what the commands of a packet do to the VRAM, read as PSY-Z's
+ * DispatchPackets runs them on the GPU thread (the words each takes
+ * included; RE:INTEGRAL's GP0 F3h takes one) */
+static void TrackPacket(const uint32_t* w, int len) {
+    for (int i = 0; i < len;) {
+        uint32_t op = w[i], code = op >> 24;
+        if (code >= 0x20 && code < 0x80) {
+            if (!area_forgotten) {
+                ForgetArea();
+            }
+            i += PrimitiveWords(code, len - i);
+            continue;
+        }
+        switch (code) {
+        case 0x02: /* fill: its rectangle, whatever the drawing area */
+            if (len - i < 3) {
+                ForgetAll(); /* the GPU thread reads the words after the packet */
+                return;
+            }
+            ForgetRect((int16_t)w[i + 1], (int16_t)(w[i + 1] >> 16), (int16_t)w[i + 2],
+                       (int16_t)(w[i + 2] >> 16));
+            i += 3;
+            continue;
+        case 0x80: /* move */
+            if (len - i < 4) {
+                ForgetAll();
+                return;
+            }
+            ForgetMove(w[i + 2], w[i + 3]);
+            i += 4;
+            continue;
+        case 0xA0: /* a CPU-to-VRAM transfer in a packet (PSY-Z does not run it) */
+            ForgetAll();
+            break;
+        case 0xE3:
+            area_x0 = (int)(op & 0x3FF);
+            area_y0 = (int)((op >> 10) & 0x3FF);
+            area_forgotten = false;
+            break;
+        case 0xE4:
+            area_x1 = (int)(op & 0x3FF);
+            area_y1 = (int)((op >> 10) & 0x3FF);
+            area_forgotten = false;
+            break;
+        case 0xE6:
+            mask_rules = (op & 3) != 0;
+            break;
+        default:
+            break;
+        }
+        i++;
+    }
+}
+
+/* DrawPrim's words (R_CWB): the renderer draws the first primitive
+ * (DrawPrimitive goes by bits 5 and 6 of the code, whatever it is) */
+static void TrackDrawPrim(uint32_t first) {
+    if (((first >> 24) & 0x60) && !area_forgotten) {
+        ForgetArea();
+    }
+}
+
+/* a GP1 command: 00h is the renderer's Draw_Reset */
+static void TrackDisplayCommand(uint32_t cmd) {
+    if (((cmd >> 24) & 0x3F) == 0) {
+        area_x0 = area_y0 = 0;
+        area_x1 = VRAM_W - 1;
+        area_y1 = VRAM_H - 1;
+        area_forgotten = false;
+        mask_rules = false;
+    }
+}
+
+/* LoadImage, as the renderer writes it (clipped to the VRAM; under the mask
+ * rules the result depends on the words there) */
+static void TrackLoad(u_long p1, int len, u_long p2) {
+    const int16_t* rect = (const int16_t*)p1;
+    const uint16_t* in = (const uint16_t*)p2;
+    int x, y, w, h;
+    if (len < 8) {
+        ForgetAll();
+        return;
+    }
+    x = CLAMP_INT(rect[0], 0, VRAM_W);
+    y = CLAMP_INT(rect[1], 0, VRAM_H);
+    w = CLAMP_INT(rect[0] + rect[2], 0, VRAM_W) - x;
+    h = CLAMP_INT(rect[1] + rect[3], 0, VRAM_H) - y;
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    if (!vram_copy || !in || mask_rules) {
+        Forget(x, y, x + w - 1, y + h - 1);
+        return;
+    }
+    for (int row = 0; row < h; ++row) {
+        memcpy(vram_copy + (size_t)(y + row) * VRAM_W + x,
+               in + (size_t)(row + y - rect[1]) * rect[2] + (x - rect[0]), (size_t)w * 2);
+    }
+    Learn(x, y, w, h);
+}
+
+/* ClearImage: PSY-Z's psyz_clr queues GP0 E6h 0 (no mask rules), then a fill
+ * (addque2's only other caller) */
+static void TrackClear(u_long p1, int len) {
+    const int16_t* rect = (const int16_t*)p1;
+    if (len < 8) {
+        ForgetAll();
+        return;
+    }
+    mask_rules = false;
+    ForgetRect(rect[0], rect[1], rect[2], rect[3]);
+}
+
+/* the words a StoreImage that ran read, inside the VRAM */
+static void LearnStored(const int16_t* rect, const uint16_t* words) {
+    int x, y, w, h;
+    if (!vram_copy || rect[2] <= 0 || rect[3] <= 0) {
+        return;
+    }
+    x = CLAMP_INT(rect[0], 0, VRAM_W);
+    y = CLAMP_INT(rect[1], 0, VRAM_H);
+    w = CLAMP_INT(rect[0] + rect[2], 0, VRAM_W) - x;
+    h = CLAMP_INT(rect[1] + rect[3], 0, VRAM_H) - y;
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    for (int row = 0; row < h; ++row) {
+        memcpy(vram_copy + (size_t)(y + row) * VRAM_W + x,
+               words + (size_t)(row + y - rect[1]) * rect[2] + (x - rect[0]), (size_t)w * 2);
+    }
+    Learn(x, y, w, h);
+}
+
+/* StoreImage from the copy when it knows every word (false: it does not) */
+static bool StoreFromCopy(u_long p1, int len, u_long p2) {
+    const int16_t* rect = (const int16_t*)p1;
+    uint16_t* out = (uint16_t*)p2;
+    int x, y, w, h;
+    if (!(vita_vram_copy & 1) || !vram_copy || len < 8 || !out) {
+        return false;
+    }
+    x = rect[0];
+    y = rect[1];
+    w = rect[2];
+    h = rect[3];
+    if (w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > VRAM_W || y + h > VRAM_H ||
+        !Known(x, y, w, h)) {
+        return false;
+    }
+    for (int row = 0; row < h; ++row) {
+        memcpy(out + (size_t)row * w, vram_copy + (size_t)(y + row) * VRAM_W + x, (size_t)w * 2);
+    }
+    copy_answers++;
+    return true;
+}
+
+void Vita_GpuThreadCopyReport(void) {
+    if (!copy_answers && !copy_waits && !copy_syncs) {
+        return;
+    }
+    printf("[vram copy] StoreImage: %u from the copy, %u waited for (%.1f ms), %u differed; "
+           "DrawSync(0): %u not waited for\n",
+           copy_answers, copy_waits, copy_wait_us / 1000.0, copy_differ, copy_syncs);
+    copy_answers = copy_waits = copy_differ = copy_syncs = 0;
+    copy_wait_us = 0;
 }
 
 /* a node the walk may follow: user memory is above 16 MiB on the Vita */
@@ -484,6 +788,7 @@ static void QueueOrderingTable(const OtNode* first) {
             uint32_t count = g < g_end && g[0] == (uint32_t)(uintptr_t)n ? g[1] : 0;
             *out++ = n->len | count << OT_GEOM_SHIFT;
             memcpy(out, n->code, n->len * 4u);
+            TrackPacket(n->code, (int)n->len);
             out += n->len;
             if (count) {
                 memcpy(out, g + 2, count * 12u);
@@ -496,27 +801,12 @@ static void QueueOrderingTable(const OtNode* first) {
     Publish(advance, R_OT);
 }
 
-static int HookAddque2(int (*exec)(u_long, u_long), u_long p1, int len, u_long p2, int kind) {
-    uint32_t pixels = 0, size, advance, number;
-    AddqueRecord* r;
-    if (!Use()) {
-        return 0;
-    }
-    if (kind == 3) {
-        QueueOrderingTable((const OtNode*)p1);
-        return 1;
-    }
-    if (len < 0) {
-        len = 0;
-    }
-    if (kind == 1 && len >= 8 && p2) {
-        const short* rect = (const short*)p1; /* RECT: x, y, w, h */
-        if (rect[2] > 0 && rect[3] > 0) {
-            pixels = (uint32_t)rect[2] * (uint32_t)rect[3] * 2u;
-        }
-    }
-    size = ALIGN8(sizeof(AddqueRecord) + ALIGN8(len) + pixels);
-    r = (AddqueRecord*)Reserve(size, &advance);
+/* an addque2 record (the len bytes at p1 copied, and LoadImage's pixels);
+ * returns its number */
+static uint32_t QueueAddque(int (*exec)(u_long, u_long), u_long p1, int len, u_long p2,
+                            uint32_t pixels) {
+    uint32_t size = ALIGN8(sizeof(AddqueRecord) + ALIGN8(len) + pixels), advance;
+    AddqueRecord* r = (AddqueRecord*)Reserve(size, &advance);
     r->h.size = size;
     r->h.type = R_ADDQUE;
     r->exec = exec;
@@ -530,9 +820,85 @@ static int HookAddque2(int (*exec)(u_long, u_long), u_long p1, int len, u_long p
     if (pixels) {
         memcpy((uint8_t*)(r + 1) + ALIGN8(len), (const void*)p2, pixels);
     }
-    number = Publish(advance, R_ADDQUE);
+    return Publish(advance, R_ADDQUE);
+}
+
+/* StoreImage run by the GPU thread: the game reads the pixels next */
+static void StoreWaited(int (*exec)(u_long, u_long), u_long p1, int len, u_long p2) {
+    uint64_t t0 = Vita_ProfileNow();
+    WaitRecords(QueueAddque(exec, p1, len, p2, 0));
+    copy_wait_us += Vita_ProfileNow() - t0;
+    copy_waits++;
+    if (len >= 8 && p2) {
+        LearnStored((const int16_t*)p1, (const uint16_t*)p2);
+    }
+}
+
+/* "vramcopy 3": the renderer's words for a StoreImage the copy answered; the
+ * game gets them, and the first differences are logged */
+static void CheckStore(int (*exec)(u_long, u_long), u_long p1, int len, u_long p2) {
+    const int16_t* rect = (const int16_t*)p1;
+    uint16_t* out = (uint16_t*)p2;
+    size_t count = (size_t)rect[2] * (size_t)rect[3], differ = 0, first = 0;
+    uint16_t* words = malloc(count * 2);
+    if (!words) {
+        return;
+    }
+    WaitRecords(QueueAddque(exec, p1, len, (u_long)words, 0));
+    for (size_t i = count; i-- > 0;) {
+        if (words[i] != out[i]) {
+            differ++;
+            first = i;
+        }
+    }
+    if (differ) {
+        copy_differ++;
+        if (copy_differ_total++ < 16) {
+            int fx = rect[0] + (int)(first % (size_t)rect[2]), fy = rect[1] + (int)(first / (size_t)rect[2]);
+            printf("[vram copy] StoreImage %d,%d %dx%d: %u words differ, first at %d,%d: copy %04X, "
+                   "renderer %04X\n",
+                   rect[0], rect[1], rect[2], rect[3], (unsigned)differ, fx, fy, out[first],
+                   words[first]);
+        }
+        memcpy(out, words, count * 2);
+        LearnStored(rect, words);
+    }
+    free(words);
+}
+
+static int HookAddque2(int (*exec)(u_long, u_long), u_long p1, int len, u_long p2, int kind) {
+    uint32_t pixels = 0;
+    if (!Use()) {
+        return 0;
+    }
+    if (kind == 3) {
+        QueueOrderingTable((const OtNode*)p1);
+        return 1;
+    }
+    if (len < 0) {
+        len = 0;
+    }
     if (kind == 2) {
-        WaitRecords(number); /* StoreImage: the game reads the pixels next */
+        if (StoreFromCopy(p1, len, p2)) {
+            if (vita_vram_copy & 2) {
+                CheckStore(exec, p1, len, p2);
+            }
+        } else {
+            StoreWaited(exec, p1, len, p2);
+        }
+        return 1;
+    }
+    if (kind == 1 && len >= 8 && p2) {
+        const short* rect = (const short*)p1; /* RECT: x, y, w, h */
+        if (rect[2] > 0 && rect[3] > 0) {
+            pixels = (uint32_t)rect[2] * (uint32_t)rect[3] * 2u;
+        }
+    }
+    QueueAddque(exec, p1, len, p2, pixels);
+    if (kind == 1) {
+        TrackLoad(p1, len, p2);
+    } else {
+        TrackClear(p1, len);
     }
     return 1;
 }
@@ -553,6 +919,7 @@ static int HookCwb(u32* data, s32 n) {
     r->n = n;
     memcpy(r + 1, data, (size_t)n * 4u);
     Publish(advance, R_CWB);
+    TrackDrawPrim(data[0]);
     return 1;
 }
 
@@ -567,6 +934,7 @@ static int HookCtl(unsigned int cmd) {
     r->h.type = R_CTL;
     r->cmd = cmd;
     Publish(advance, R_CTL);
+    TrackDisplayCommand(cmd);
     return 1;
 }
 
@@ -575,7 +943,11 @@ static int HookSync(int mode, int* result) {
         return 0;
     }
     if (mode == 0) {
-        WaitRecords(records_in);
+        if (vita_vram_copy & 1) {
+            copy_syncs++; /* see the copy of the VRAM */
+        } else {
+            WaitRecords(records_in);
+        }
         *result = 0;
     } else {
         *result = (int)(draws_in - draws_done); /* drawing still queued */

@@ -38,4 +38,13 @@ void Vita_GpuThreadSetGeometry(PsyzGeometryCallback callback);
 /* true on the GPU thread once it runs */
 bool Vita_GpuThreadOnRenderThread(void);
 
+/* "vramcopy N" (debug command): 0 StoreImage and DrawSync(0) wait for the
+ * GPU thread, 1 the game thread's copy of the VRAM answers StoreImage (the
+ * default), 3 and each answer is checked against the renderer's */
+extern volatile int vita_vram_copy;
+
+/* on the game thread: what the copy of the VRAM answered since the last
+ * call, printed when anything was asked */
+void Vita_GpuThreadCopyReport(void);
+
 #endif
