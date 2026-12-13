@@ -583,16 +583,16 @@ static int war_mode = 1;
  * from a strip elsewhere) and the sprites of the intro's underwater ripple. */
 static int war_near = 1;
 /* "fbself 0|1" (on): a polygon of a 15-bit page that samples, at each vertex,
- * within 2.5 texels of where the vertex is drawn takes the pixels it covers
- * as its texels, read from the tile being drawn (PROG_TEX_FBSELF, see
- * EmitOwnPixels), instead of sampling fb in memory. In 16:9 that is the
- * stealth camouflage. Sampling fb made the scene end before it whenever the
+ * within 2.5 texels of where the PS1 draws the vertex (see OwnPixelsAt)
+ * takes the pixels it covers as its texels, read from the tile being drawn
+ * (PROG_TEX_FBSELF, see EmitOwnPixels), instead of sampling fb in memory. In
+ * 16:9 that is the stealth camouflage. Sampling fb made the scene end before it whenever the
  * scene had drawn what it reads (a guard behind Snake), and its fragments
  * near a tile's edge read the next tile, which the GPU may already have
  * stored with the camouflage drawn: lines along the tiles' edges. The tile
- * holds every earlier draw of the scene, as the PS1's VRAM, so the limbs'
- * camouflage also sees what the others drew. "abtest 17": every other
- * frame. */
+ * holds every earlier draw of the scene; the program tints each pixel once
+ * (see tex_fbself_f_cg), as when every polygon sampled the frame drawn
+ * before the camouflage. "abtest 17": every other frame. */
 static int fb_self = 1;
 /* "outside 0|1" (on): polygons wholly outside the drawing area are dropped
  * before their texels are prepared (see EmitTriangles) */
@@ -613,6 +613,7 @@ static struct {
     unsigned war_breaks; /* scenes ended by a draw over texels sampled from fb */
     unsigned fb_reads_near; /* fb reads of polygons within their footprint, not recorded */
     unsigned fb_self; /* polygons drawn with their own pixels as texels (fb_self) */
+    unsigned fb_self_missed; /* other polygons of a 15-bit page sampling the drawing area */
     unsigned outside; /* polygons wholly outside the drawing area (skip_outside) */
     /* CPU writes staged (and their pixels), transfers into vram16 issued for
      * them, scenes ended for a draw sampling staged words */
@@ -2181,16 +2182,20 @@ static bool FootprintOpaque(uint16_t tpage, int umin, int umax, int vmin, int vm
 
 /* ===== primitive emission ===== */
 
-static PrimVertex MakeVertex(uint32_t xy, uint32_t color) {
-    PrimVertex p;
-    float x;
-    p.raw_x = Sign11((int)(xy & 0xFFFF));
-    p.raw_y = Sign11((int)(xy >> 16));
-    x = p.raw_x * GridScale() + draw_offset.x;
+/* a packet's x in the frame: the drawing offset, then the frame transform */
+static float FrameX(int raw_x) {
+    float x = raw_x * GridScale() + draw_offset.x;
     if (!frame_transform_bypass && frame_scale_x != 1.0f) {
         x = frame_centre_x + (x - frame_centre_x) * frame_scale_x;
     }
-    p.x = x;
+    return x;
+}
+
+static PrimVertex MakeVertex(uint32_t xy, uint32_t color) {
+    PrimVertex p;
+    p.raw_x = Sign11((int)(xy & 0xFFFF));
+    p.raw_y = Sign11((int)(xy >> 16));
+    p.x = FrameX(p.raw_x);
     p.y = (float)(p.raw_y + draw_offset.y);
     p.u = p.v = 0;
     p.r = color & 0xFF;
@@ -2870,33 +2875,68 @@ static float EmitTrimmedTriangle(const ClipVertex* a, const ClipVertex* b, const
     return area;
 }
 
-/* a polygon of a 15-bit page whose vertices sample within 2.5 texels of
- * where they are drawn, its texels spreading as its pixels do (within a
- * texel and 5 %: not a mosaic's small quads of one texel each) (see
- * fb_self) */
-static bool SamplesOwnPixels(const PrimVertex* v, int count, uint16_t tpage) {
+/* the vertices of a polygon of a 15-bit page sample within 2.5 texels of
+ * where the PS1 draws them, or of that position clamped into the drawing
+ * area (clamp), and its texels spread as its pixels do (within 1.5 texels
+ * and 5 %: not a mosaic's small quads of one texel each). The positions are
+ * the packet's, in the frame (MakeVertex): the texels were computed from
+ * them, and the precise geometry moves a vertex by up to a pixel. The
+ * stealth camouflage takes texel x = x - x/4 rounded towards zero, which in
+ * 16:9 lands within a pixel of x but spreads up to 1.5 texels more or less
+ * than its pixels across the screen's centre (the collar), and clamps its
+ * texels to the screen's edges (the feet below its bottom row). */
+static bool OwnPixelsAt(const PrimVertex* v, int count, uint16_t tpage, bool clamp) {
     float pagex = (float)((tpage & 15) * 64), pagey = (float)(((tpage >> 4) & 1) * 256);
-    float x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y;
+    float x0 = 0.0f, x1 = 0.0f, y0 = 0.0f, y1 = 0.0f;
     int u0 = v[0].u, u1 = v[0].u, v0 = v[0].v, v1 = v[0].v;
-    if (((tpage >> 7) & 3) < 2) {
-        return false;
-    }
     for (int i = 0; i < count; ++i) {
-        if (fabsf(pagex + (float)v[i].u - v[i].x) > 2.5f ||
-            fabsf(pagey + (float)v[i].v - v[i].y) > 2.5f) {
+        float x = FrameX(v[i].raw_x), y = (float)(v[i].raw_y + draw_offset.y);
+        if (clamp) {
+            x = SDL_min(SDL_max(x, (float)area_start.x), (float)area_end.x);
+            y = SDL_min(SDL_max(y, (float)area_start.y), (float)area_end.y);
+        }
+        if (fabsf(pagex + (float)v[i].u - x) > 2.5f || fabsf(pagey + (float)v[i].v - y) > 2.5f) {
             return false;
         }
-        x0 = SDL_min(x0, v[i].x);
-        x1 = SDL_max(x1, v[i].x);
-        y0 = SDL_min(y0, v[i].y);
-        y1 = SDL_max(y1, v[i].y);
+        x0 = i ? SDL_min(x0, x) : x;
+        x1 = i ? SDL_max(x1, x) : x;
+        y0 = i ? SDL_min(y0, y) : y;
+        y1 = i ? SDL_max(y1, y) : y;
         u0 = SDL_min(u0, v[i].u);
         u1 = SDL_max(u1, v[i].u);
         v0 = SDL_min(v0, v[i].v);
         v1 = SDL_max(v1, v[i].v);
     }
-    return fabsf((float)(u1 - u0) - (x1 - x0)) <= 1.0f + 0.05f * (x1 - x0) &&
-           fabsf((float)(v1 - v0) - (y1 - y0)) <= 1.0f + 0.05f * (y1 - y0);
+    return fabsf((float)(u1 - u0) - (x1 - x0)) <= 1.5f + 0.05f * (x1 - x0) &&
+           fabsf((float)(v1 - v0) - (y1 - y0)) <= 1.5f + 0.05f * (y1 - y0);
+}
+
+/* a polygon of a 15-bit page that samples the pixels it covers (see
+ * OwnPixelsAt and fb_self) */
+static bool SamplesOwnPixels(const PrimVertex* v, int count, uint16_t tpage) {
+    return ((tpage >> 7) & 3) >= 2 &&
+           (OwnPixelsAt(v, count, tpage, false) || OwnPixelsAt(v, count, tpage, true));
+}
+
+/* a polygon of a 15-bit page sampling the drawing area that did not pass
+ * SamplesOwnPixels: counted, and each logged in a trace */
+static void NoteOwnPixelsMiss(const PrimVertex* v, int count, uint16_t tpage, int umin,
+                              int umax, int vmin, int vmax) {
+    int pagex = (tpage & 15) * 64, pagey = ((tpage >> 4) & 1) * 256;
+    if (((tpage >> 7) & 3) < 2 || pagex + umax < area_start.x || pagex + umin > area_end.x ||
+        pagey + vmax < area_start.y || pagey + vmin > area_end.y) {
+        return;
+    }
+    stats.fb_self_missed++;
+    if (Tracing()) {
+        TraceLine("[trace] own pixels missed: tpage %03x", tpage);
+        for (int i = 0; i < count; ++i) {
+            TraceLine(" (%.2f,%.2f packet %.2f,%d texel %d,%d)", v[i].x, v[i].y,
+                      FrameX(v[i].raw_x), v[i].raw_y + draw_offset.y, pagex + v[i].u,
+                      pagey + v[i].v);
+        }
+        TraceLine("\n");
+    }
 }
 
 /* such a polygon, drawn with the pixels it covers as its texels: no fb
@@ -3025,10 +3065,12 @@ static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, boo
         MarkDrawn(fx0, fy0, fx1, fy1);
         return;
     }
-    if (textured && programs[PROG_TEX_FBSELF].fp && (ab_test == 17 ? ab_phase != 0 : fb_self != 0) &&
-        SamplesOwnPixels(v, count, tpage)) {
-        EmitOwnPixels(v, count, raw, semi, tpage, fx0, fy0, fx1, fy1, offset);
-        return;
+    if (textured && programs[PROG_TEX_FBSELF].fp && (ab_test == 17 ? ab_phase != 0 : fb_self != 0)) {
+        if (SamplesOwnPixels(v, count, tpage)) {
+            EmitOwnPixels(v, count, raw, semi, tpage, fx0, fy0, fx1, fy1, offset);
+            return;
+        }
+        NoteOwnPixelsMiss(v, count, tpage, umin, umax, vmin, vmax);
     }
     {
         uint8_t view = textured
@@ -5188,10 +5230,11 @@ void Vita_RenderStatsReport(unsigned frames) {
     printf("[gpu] scene extent: %u of %u fb scenes within 640x256, widest to x %d, lowest to y %d;"
            " %u window breaks; %.2f breaks per frame for draws over texels sampled from fb"
            " (%u reads per frame within their footprint not recorded); %u polygons per frame"
-           " with their own pixels as texels, %u wholly outside the drawing area\n",
+           " with their own pixels as texels (%u others of a 15-bit page sampling the drawing"
+           " area), %u wholly outside the drawing area\n",
            extent_inside, extent_scenes, extent_xmax, extent_ymax, stats.window_breaks,
            (double)stats.war_breaks / frames, stats.fb_reads_near / frames,
-           stats.fb_self / frames, stats.outside / frames);
+           stats.fb_self / frames, stats.fb_self_missed / frames, stats.outside / frames);
     if (stats.staged || stats.uploads) {
         printf("[gpu] staged CPU writes: %u (%u px), transfers into vram16 %u, scenes ended "
                "for draws sampling them %u\n",

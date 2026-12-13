@@ -290,23 +290,30 @@ static const char tex_native_f_w_cg[] = TEX_NATIVE_F_SOURCE(MOD_W);
 
 /* the same for a polygon whose texels are the pixels it covers (the stealth
  * camouflage in 16:9, see fb_self): the texel is the pixel already there,
- * read from the tile being drawn rather than from fb in memory, so it holds
- * every earlier draw of the scene, as the PS1's VRAM would */
+ * read from the tile being drawn rather than from fb in memory. A pixel is
+ * drawn once: the alpha written is 64, or 192 with the mask bit (the mask
+ * bit stays alpha's top bit for every reader), and a pixel that has one of
+ * them is left as it is, as when every polygon sampled the frame from
+ * before the camouflage; otherwise the overlapping parts (the far side of
+ * the body, the limbs) tinted each other into big bright facets. Opaque
+ * draws write alpha 0 or 255, which ends the mark. */
 static const char tex_fbself_f_cg[] =
     "__nativecolor void main(float4 vColor : TEXCOORD0, float2 vUV : TEXCOORD1,\n"
     "    uniform float4 uMode, uniform float4 uBlend,\n"
     "    __regformat unsigned char4 fragColor : FRAGCOLOR,\n"
     "    out __regformat unsigned char4 outColor : COLOR0)\n"
     "{\n"
-    "    float4 dst = float4(fragColor) * (1.0 / 255.0);\n"
+    "    float4 px = float4(fragColor);\n"
+    "    float4 dst = px * (1.0 / 255.0);\n"
     "    float3 c = min(dst.rgb * " MOD_AFFINE ", 1.0);\n"
     "    if (dst.a > 0.5)\n"
     "        c = saturate(dst.rgb * uBlend.x + c * uBlend.y);\n"
-    "    float4 o = float4(c, max(dst.a, uMode.y));\n"
-    "    if ((dst.a < 0.5 && max(max(dst.r, dst.g), dst.b) < (7.5 / 255.0)) || dst.a > uMode.z)\n"
+    "    float4 o = float4(c * 255.0, max(dst.a, uMode.y) > 0.5 ? 192.0 : 64.0);\n"
+    "    if (abs(px.a - 64.0) < 0.5 || abs(px.a - 192.0) < 0.5 ||\n"
+    "        (dst.a < 0.5 && max(max(dst.r, dst.g), dst.b) < (7.5 / 255.0)) || dst.a > uMode.z)\n"
     "        outColor = fragColor;\n"
     "    else\n"
-    "        outColor = unsigned char4(int4(floor(o * 255.0 + 0.5)));\n"
+    "        outColor = unsigned char4(int4(floor(o + 0.5)));\n"
     "}\n";
 
 /* textured and semi-transparent with a palette whose every entry is 0x0000
