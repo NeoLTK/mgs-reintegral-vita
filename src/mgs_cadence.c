@@ -25,7 +25,7 @@ static double total_frame_us, maximum_frame_us;
 static double minimum_frame_us;
 static PsyzAudioStats last_audio;
 static int menu_ready;
-static int hint_visible;
+static int hint_visible, hint_unsupported;
 static int record_all_frames;
 
 void MgsCadenceMenuReady(void)
@@ -151,9 +151,12 @@ int MgsCadenceVSync(void)
     PsyzAudioStats audio = {0};
     if (!overlay_enabled) {
         const char *hint = MgsControllerPortsHint();
-        if ((*hint || hint_visible) && Psyz_VideoSetDebugText(hint) != 0) {
+        if ((*hint || hint_visible) && Psyz_VideoSetDebugText(hint) != 0 && !hint_unsupported) {
+            /* a renderer without debug text (the PS Vita, whose pause menu
+               switches the ports): said once, and the game goes on (it
+               closed in Psycho Mantis's scenes, where the second port opens) */
             fputs("Cannot display the controller-port prompt.\n", stderr);
-            return 0;
+            hint_unsupported = 1;
         }
         hint_visible = *hint != 0;
     }

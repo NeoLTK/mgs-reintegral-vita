@@ -20,6 +20,12 @@
  * once and are written to args.txt when the pause ends (vita_menu.c), as the
  * LiveArea's options menu writes them.
  *
+ * While the game reads the second controller port (Psycho Mantis), a last
+ * row, CONTROLLER PORT, moves the controls to port 2 and back (Cross, Circle,
+ * Left or Right): the PS1's controller plugged into the other port, which
+ * RE:INTEGRAL does with F2 or L3+R3. They return to port 1 by themselves
+ * once the game stops reading port 2.
+ *
  * Right on the quick save or the quick load (a triangle marks them, as it
  * marks SETTINGS) opens a page listing the game's saves on a card, the one in
  * use marked: on the save page the automatic save's setting, a new save, or a
@@ -48,6 +54,7 @@
 
 #include <psp2/ctrl.h>
 #include <psp2/kernel/processmgr.h>
+#include <psyz/input.h>
 #include <stdio.h>
 #include <string.h>
 #include "mgs_disc.h"
@@ -64,6 +71,8 @@ int MENU_Printf(const char* fmt, ...);
 void MENU_Triangle(int x0, int y0, int x1, int y1, int x2, int y2, int r, int g, int b);
 void MENU_Box(int x, int y, int w, int h, int r, int g, int b);
 void GM_SeSet2(int pan, int vol, int se_id); /* game/sound.c */
+extern int GM_PlayerStatus;                   /* game/gamed.c */
+#define PLAYER_SECOND_AVAILABLE 0x10000000    /* game/g_define.h */
 #define SE_MENU_CURSOR 31 /* sound/g_sound.h */
 #define SE_MENU_SELECT 32
 #define SE_MENU_EXIT 33
@@ -75,10 +84,15 @@ typedef struct {
     const char* names[5];
 } Row;
 
-/* the main page: the settings' page, then the actions */
-enum { MAIN_SETTINGS, MAIN_QUICK_SAVE, MAIN_QUICK_LOAD, MAIN_TITLE, MAIN_COUNT };
+/* the main page: the settings' page, then the actions; the controller's port
+ * last, while the game reads the second one */
+enum { MAIN_SETTINGS, MAIN_QUICK_SAVE, MAIN_QUICK_LOAD, MAIN_TITLE, MAIN_PORT, MAIN_COUNT };
 static const char* const main_labels[MAIN_COUNT] = {"SETTINGS", "QUICK SAVE", "QUICK LOAD",
-                                                    "MAIN MENU"};
+                                                    "MAIN MENU", "CONTROLLER PORT"};
+
+static int SecondPortOpen(void) { return (GM_PlayerStatus & PLAYER_SECOND_AVAILABLE) != 0; }
+
+static int MainRows(void) { return SecondPortOpen() ? MAIN_COUNT : MAIN_PORT; }
 
 /* the settings' page; the precise geometry as set up (vita_texture_correction.c) */
 enum { SET_GEOMETRY = 7, SET_TEXTURES, SET_THIN_FACES, SET_AUTOSAVE, SET_COUNT };
@@ -766,10 +780,22 @@ static void DrawSettings(void) {
 
 /* ===== the main page ===== */
 
+/* the controls to the other port (see MAIN_PORT) */
+static void SwitchPort(void) {
+    int port = !Psyz_PadsHostPort(0);
+    Psyz_PadsSetHostPortSwap(port);
+    GM_SeSet2(0, 0x3F, SE_MENU_SELECT);
+    printf("[pause] controller on port %d\n", port + 1);
+}
+
 static void Run(int row) {
     int result;
     if (row == MAIN_SETTINGS) {
         OpenSettings();
+        return;
+    }
+    if (row == MAIN_PORT) {
+        SwitchPort();
         return;
     }
     if (row == MAIN_QUICK_LOAD && Vita_CardCurrentPort() >= 0 &&
@@ -798,8 +824,9 @@ static void Run(int row) {
 }
 
 static void Draw(void) {
-    for (int i = 0; i < MAIN_COUNT; ++i) {
-        int y = TOP + i * LINE + (i >= MAIN_QUICK_SAVE ? ACTIONS_GAP : 0);
+    for (int i = 0; i < MainRows(); ++i) {
+        int y = TOP + i * LINE + (i >= MAIN_QUICK_SAVE ? ACTIONS_GAP : 0) +
+                (i == MAIN_PORT ? ACTIONS_GAP : 0);
         int on = i == selected, cr, cg, cb;
         if (i == armed) {
             cr = 240, cg = 120, cb = 100;
@@ -809,7 +836,9 @@ static void Draw(void) {
             cr = cg = cb = 130;
         }
         Print(LABEL_X, y, cr, cg, cb, main_labels[i]);
-        if (i != MAIN_TITLE) {
+        if (i == MAIN_PORT) {
+            Print(VALUE_X, y, cr, cg, cb, Psyz_PadsHostPort(0) ? "2" : "1");
+        } else if (i != MAIN_TITLE) {
             /* Right opens its page */
             MENU_Triangle(MARK_X, y, MARK_X, y + 6, MARK_X + 4, y + 3, cr, cg, cb);
         }
@@ -824,6 +853,11 @@ void Vita_PauseFrame(int paused, unsigned int game_press) {
      * opens counts once released and pressed again */
     int keys = Keys(), pressed = keys & ~held;
     held = keys;
+    if (Psyz_PadsHostPort(0) && !SecondPortOpen()) {
+        /* the game no longer reads port 2 (see MAIN_PORT) */
+        Psyz_PadsSetHostPortSwap(0);
+        printf("[pause] controller back on port 1\n");
+    }
     if (keys & (KEY_UP | KEY_DOWN)) {
         /* Up or Down held: repeated */
         SceUInt64 now = sceKernelGetProcessTimeWide();
@@ -884,11 +918,17 @@ void Vita_PauseFrame(int paused, unsigned int game_press) {
     } else if (page != PAGE_MAIN) {
         PageInput(pressed);
     } else {
+        int rows = MainRows();
+        if (selected >= rows) {
+            selected = MAIN_SETTINGS; /* the port's row is gone */
+        }
         if (pressed & (KEY_UP | KEY_DOWN)) {
-            selected = (selected + (pressed & KEY_UP ? MAIN_COUNT - 1 : 1)) % MAIN_COUNT;
+            selected = (selected + (pressed & KEY_UP ? rows - 1 : 1)) % rows;
             armed = -1;
         }
-        if ((pressed & KEY_RIGHT) && selected == MAIN_SETTINGS) {
+        if ((pressed & (KEY_LEFT | KEY_RIGHT)) && selected == MAIN_PORT) {
+            SwitchPort();
+        } else if ((pressed & KEY_RIGHT) && selected == MAIN_SETTINGS) {
             OpenSettings();
         } else if ((pressed & KEY_RIGHT) &&
                    (selected == MAIN_QUICK_SAVE || selected == MAIN_QUICK_LOAD)) {

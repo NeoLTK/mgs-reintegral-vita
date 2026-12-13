@@ -240,6 +240,11 @@ The PlayStation layout on the Vita's buttons, L1/R1 on the shoulder buttons.
   Square erases a save, L1 or R1 shows the other card, Left or Triangle
   comes back. Saving over a save, loading and erasing ask for a second
   press.
+- **Controller port 2:** while the game reads the second controller port
+  (Psycho Mantis), the pause menu has a last line, CONTROLLER PORT: Cross,
+  Circle, Left or Right moves the controls to port 2 and back, as plugging
+  the PS1 controller into the other port (F2 or L3+R3 in RE:INTEGRAL on PC).
+  They return to port 1 by themselves when the game stops reading port 2.
 - **Auto save** (off by default; Options → Auto save, or in the pause menu,
   SETTINGS or the first line of its save page): at each new area, once Snake
   is in control, the game saves itself in a slot of its own, Auto Save,
