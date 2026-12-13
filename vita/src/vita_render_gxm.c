@@ -81,8 +81,23 @@ enum {
     PROG_FLAT_NATIVE,
     PROG_COPY,
     PROG_TEX_OPAQUE,
+    PROG_TEX_BLEND0, /* + the PS1 mode (0-3): fixed-function blending */
+    PROG_TEX_BLEND1,
+    PROG_TEX_BLEND2,
+    PROG_TEX_BLEND3,
+    PROG_TEX_QBLEND1, /* + the mode - 1 (1-3): the same with the PS1's 5-bit sums */
+    PROG_TEX_QBLEND2,
+    PROG_TEX_QBLEND3,
+    PROG_TEX_PBLEND0, /* + the mode (0-3): either of those for a flat primitive, */
+    PROG_TEX_PBLEND1, /* computed in its palette (GetBlendPalette); the program */
+    PROG_TEX_PBLEND2, /* only samples */
+    PROG_TEX_PBLEND3,
     PROG_COUNT
 };
+#define IS_TEX_BLEND(prog) ((prog) >= PROG_TEX_BLEND0 && (prog) <= PROG_TEX_QBLEND3)
+/* the PS1 mode of a PROG_TEX_BLEND* or PROG_TEX_QBLEND* program */
+#define BLEND_MODE_OF(prog) \
+    ((prog) >= PROG_TEX_QBLEND1 ? (prog) - PROG_TEX_QBLEND1 + 1 : (prog) - PROG_TEX_BLEND0)
 
 #define BLEND_NONE 4 /* semi-transparency modes 0-3, or none */
 
@@ -125,6 +140,29 @@ static uint64_t last_palette_transp8;
  * which waits for the GPU anyway: 52 -> 56 fps. In the demo of 2026-12-10,
  * limited by its screen effects, they changed nothing. */
 static int footprint_opaque = 1;
+/* "fixedblend 0|1": semi-transparent textured primitives whose palette makes
+ * every texel blend (last_palette_all_stp) drawn with fixed-function
+ * blending (PROG_TEX_BLEND*) instead of programmable blending; "abtest 12":
+ * every other frame */
+static int fixed_blend = 1;
+static bool last_palette_all_stp;
+/* "ps1add 0|1": B+F, B-F and B+F/4 of those with the PS1's 5-bit sums
+ * (PROG_TEX_QBLEND*, see tex_qblend_f_cg); "abtest 15": every other frame */
+static int ps1_add = 1;
+/* "pblend 0|1": a flat primitive's fixed-function blend computed in a palette
+ * of its own (PROG_TEX_PBLEND*, GetBlendPalette): the program only samples.
+ * The 5-bit sums cost about half as much again as the 8-bit blend per pixel
+ * when computed by the program (2026-12-13, s05a); "abtest 16": every other
+ * frame */
+static int pblend = 1;
+static unsigned stats_pblend, stats_blend_palettes;
+/* the semi-transparent primitives of the frames reported, by the way they
+ * blend, with their area in PS1 pixels (an internal pixel is 1/scale^2):
+ * fixed-function, programmable for a palette with opaque texels, a 15-bit
+ * page, fb itself, a mask test, untextured, the slow path */
+enum { SEMI_FIXED, SEMI_MIXED, SEMI_DIRECT, SEMI_FB, SEMI_MASK, SEMI_FLAT, SEMI_SLOW, SEMI_KINDS };
+static unsigned semi_count[SEMI_KINDS];
+static double semi_area[SEMI_KINDS];
 static bool fp_pending; /* the last textured primitive's texel rectangle: */
 static uint16_t fp_tpage;
 static int fp_umin, fp_umax, fp_vmin, fp_vmax;
@@ -199,6 +237,8 @@ typedef struct {
     const char* name;
     const char* source;
     bool slow;
+    int blend; /* PROG_TEX_BLEND*: 1 + the PS1 mode of its fixed-function
+                * blending (0: none, the program blends itself or not at all) */
     const SceGxmProgram* gxp;
     SceGxmShaderPatcherId id;
     SceGxmFragmentProgram* fp;
@@ -212,6 +252,7 @@ typedef struct {
     uint32_t epoch; /* palette_epoch when converted */
     const uint32_t* data;
     bool opaque; /* no 0x0000 word: no texel can be transparent */
+    bool all_stp; /* every word 0x0000 or with the STP bit: every texel blends */
     uint16_t transp4; /* 0x0000 entries, see last_palette_transp4 */
     uint64_t transp8;
 } PaletteEntry;
@@ -311,6 +352,17 @@ static FragProgram programs[PROG_COUNT] = {
     [PROG_FLAT_NATIVE] = {"flat_native_f", flat_native_f_cg, false},
     [PROG_COPY] = {"copy_f", copy_f_cg, false},
     [PROG_TEX_OPAQUE] = {"tex_opaque_f", tex_opaque_f_cg, false},
+    [PROG_TEX_BLEND0] = {"tex_blend_f", tex_blend_f_cg, false, 1},
+    [PROG_TEX_BLEND1] = {"tex_blend_f", tex_blend_f_cg, false, 2},
+    [PROG_TEX_BLEND2] = {"tex_blend_f", tex_blend_f_cg, false, 3},
+    [PROG_TEX_BLEND3] = {"tex_blend_f", tex_blend_f_cg, false, 4},
+    [PROG_TEX_QBLEND1] = {"tex_qblend_f", tex_qblend_f_cg, false, 2},
+    [PROG_TEX_QBLEND2] = {"tex_qblend_f", tex_qblend_f_cg, false, 3},
+    [PROG_TEX_QBLEND3] = {"tex_qblend_f", tex_qblend_f_cg, false, 4},
+    [PROG_TEX_PBLEND0] = {"copy_f", copy_f_cg, false, 1},
+    [PROG_TEX_PBLEND1] = {"copy_f", copy_f_cg, false, 2},
+    [PROG_TEX_PBLEND2] = {"copy_f", copy_f_cg, false, 3},
+    [PROG_TEX_PBLEND3] = {"copy_f", copy_f_cg, false, 4},
 };
 
 /* the same with w, for the batches of polygons whose textures are corrected
@@ -327,6 +379,17 @@ static FragProgram programs_w[PROG_COUNT] = {
     [PROG_FLAT_NATIVE] = {"flat_native_f", NULL, false},
     [PROG_COPY] = {"copy_f", NULL, false},
     [PROG_TEX_OPAQUE] = {"tex_opaque_f_w", tex_opaque_f_w_cg, false},
+    [PROG_TEX_BLEND0] = {"tex_blend_f_w", tex_blend_f_w_cg, false, 1},
+    [PROG_TEX_BLEND1] = {"tex_blend_f_w", tex_blend_f_w_cg, false, 2},
+    [PROG_TEX_BLEND2] = {"tex_blend_f_w", tex_blend_f_w_cg, false, 3},
+    [PROG_TEX_BLEND3] = {"tex_blend_f_w", tex_blend_f_w_cg, false, 4},
+    [PROG_TEX_QBLEND1] = {"tex_qblend_f_w", tex_qblend_f_w_cg, false, 2},
+    [PROG_TEX_QBLEND2] = {"tex_qblend_f_w", tex_qblend_f_w_cg, false, 3},
+    [PROG_TEX_QBLEND3] = {"tex_qblend_f_w", tex_qblend_f_w_cg, false, 4},
+    [PROG_TEX_PBLEND0] = {"copy_f", NULL, false, 1},
+    [PROG_TEX_PBLEND1] = {"copy_f", NULL, false, 2},
+    [PROG_TEX_PBLEND2] = {"copy_f", NULL, false, 3},
+    [PROG_TEX_PBLEND3] = {"copy_f", NULL, false, 4},
 };
 static bool programs_w_ready;
 
@@ -392,7 +455,11 @@ static SceGxmColorSurface fb_window_surface;
  *   instead of textures   4 primitives sampling fb (VIEW_FB) not drawn
  *   5 semi-transparent ones not drawn   6 nothing drawn (the tiles alone)
  *   10 texel footprints (opaque program for textures without transparency)
- *   11 corrected textures (with --texture-correction) */
+ *   11 corrected textures (with --texture-correction)
+ *   12 fixed-function blending (PROG_TEX_BLEND*, see fixed_blend)
+ *   14 trimming the fixed-function blends (see trim_fixed)
+ *   15 their B+F, B-F and B+F/4 with the PS1's 5-bit sums (ps1_add)
+ *   16 their computation in palettes for flat primitives (pblend) */
 static int ab_test, ab_phase;
 #define AB_ON(n) (ab_test == (n) && ab_phase)
 
@@ -508,7 +575,8 @@ static struct {
     unsigned prims, textured, feedback, slow, clipped, palettes, scenes, fb_reads, breaks;
     unsigned gpu_moves;
     unsigned load, load_px, store, store_px, move, move_px, clear, clear_px;
-    unsigned finishes, resolves, resolved_tiles, draws, window_breaks, footprint_opaque;
+    unsigned finishes, resolves, resolved_tiles, draws, window_breaks, footprint_opaque,
+        fixed_blend;
     unsigned war_breaks; /* scenes ended by a draw over texels sampled from fb */
     /* CPU writes staged (and their pixels), transfers into vram16 issued for
      * them, scenes ended for a draw sampling staged words */
@@ -527,6 +595,13 @@ static int trace_frames;
  * fb reads (screen effects) */
 static int tracefb_threshold;
 static unsigned frame_fb_reads;
+/* A texel with the STP bit sets the pixel's mask bit (the fb alpha) even when
+ * it adds nothing to the colour, which only a mask test or a read of what
+ * the GPU drew can tell: the fixed-function blends are not trimmed (see
+ * TrimFixedBlend) in a frame after one that had either (mask tests and
+ * texels resolved from fb: frame_mask_uses; fb sampled: frame_fb_reads). */
+static unsigned frame_mask_uses;
+static bool trim_mask_safe = true;
 /* "autotrace 1": the trace of the last three presented intervals is kept in
  * memory and written to ux0:data/mgs/autotrace.txt the first time the
  * displayed buffer shows the left-edge band (debugging the 3x widescreen) */
@@ -701,13 +776,33 @@ static bool CreatePsxVertexProgram(const SceGxmProgram* gxp, SceGxmShaderPatcher
     return true;
 }
 
+/* the fixed-function blending of PROG_TEX_BLEND* for a PS1 mode (see
+ * tex_blend_f_cg: the source comes premultiplied by the mode's factor):
+ * B/2+F/2 adds the destination times 1 - alpha (128/255), B+F and B+F/4
+ * add, B-F subtracts the source from the destination. The alpha written,
+ * the mask bit, adds up: 1 (or 128/255) where a texel is drawn, the
+ * destination's where it is transparent. */
+static SceGxmBlendInfo BlendInfoOf(int mode) {
+    SceGxmBlendInfo b;
+    memset(&b, 0, sizeof(b));
+    b.colorMask = SCE_GXM_COLOR_MASK_ALL;
+    b.colorFunc = mode == 2 ? SCE_GXM_BLEND_FUNC_REVERSE_SUBTRACT : SCE_GXM_BLEND_FUNC_ADD;
+    b.colorSrc = SCE_GXM_BLEND_FACTOR_ONE;
+    b.colorDst = mode == 0 ? SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : SCE_GXM_BLEND_FACTOR_ONE;
+    b.alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
+    b.alphaSrc = SCE_GXM_BLEND_FACTOR_ONE;
+    b.alphaDst = SCE_GXM_BLEND_FACTOR_ONE;
+    return b;
+}
+
 /* a registered fragment program, linked to the vertex program it runs with */
 static bool CreateFragProgram(FragProgram* p, const SceGxmProgram* slow_v,
                               const SceGxmProgram* fast_v) {
     const SceGxmProgramParameter* tex;
+    SceGxmBlendInfo blend = BlendInfoOf(p->blend > 0 ? p->blend - 1 : 0);
     int err = sceGxmShaderPatcherCreateFragmentProgram(
-        patcher, p->id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, NULL,
-        p->slow ? slow_v : fast_v, &p->fp);
+        patcher, p->id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE,
+        p->blend > 0 ? &blend : NULL, p->slow ? slow_v : fast_v, &p->fp);
     if (err < 0) {
         ERRORF("fragment program %s: 0x%08X", p->name, (unsigned)err);
         return false;
@@ -1407,6 +1502,10 @@ static void FlushBatch(void) {
         /* destination and source factors of the four PS1 modes, then none */
         static const float blends[5][4] = {
             {0.5f, 0.5f, 0, 0}, {1, 1, 0, 0}, {1, -1, 0, 0}, {1, 0.25f, 0, 0}, {0, 1, 0, 0}};
+        /* PROG_TEX_BLEND*: the source factor, premultiplied (the subtraction
+         * is the blend function's), and the alpha written (see BlendInfoOf) */
+        static const float fixed_blends[4][4] = {
+            {0, 0.5f, 128.0f / 255.0f, 0}, {0, 1, 1, 0}, {0, 1, 1, 0}, {0, 0.25f, 1, 0}};
         float mode[4] = {255.0f / 128.0f, s->set_mask ? 1.0f : 0.0f,
                          s->check_mask ? 0.5f : 2.0f, 0.0f};
         void* uniforms;
@@ -1415,7 +1514,9 @@ static void FlushBatch(void) {
             sceGxmSetUniformDataF(uniforms, p->u_mode, 0, 4, mode);
         }
         if (p->u_blend) {
-            sceGxmSetUniformDataF(uniforms, p->u_blend, 0, 4, blends[s->blend]);
+            sceGxmSetUniformDataF(uniforms, p->u_blend, 0, 4,
+                                  IS_TEX_BLEND(s->prog) ? fixed_blends[BLEND_MODE_OF(s->prog)]
+                                                        : blends[s->blend]);
         }
     }
     sceGxmSetVertexStream(context, 0, batch_start);
@@ -1815,6 +1916,7 @@ static const void* GetPalette(uint16_t clut, int depth) {
     PrepareCpuRead(cx, cy, SDL_min(cx + (int)entries - 1, VRAM_W - 1), cy);
     if (e->key == key && e->epoch == palette_epoch && e->gen == row_gen[cy]) {
         last_palette_opaque = e->opaque;
+        last_palette_all_stp = e->all_stp;
         last_palette_transp4 = e->transp4;
         last_palette_transp8 = e->transp8;
         return e->data;
@@ -1843,12 +1945,16 @@ static const void* GetPalette(uint16_t clut, int depth) {
     e->data = out;
     {
         const uint16_t* row = vram_cpu + (size_t)cy * VRAM_W;
-        bool opaque = true;
+        bool opaque = true, all_stp = true;
         for (unsigned i = 0; i < entries; ++i) {
-            opaque &= row[(cx + i) & (VRAM_W - 1)] != 0;
+            uint16_t w = row[(cx + i) & (VRAM_W - 1)];
+            opaque &= w != 0;
+            all_stp &= w == 0 || (w & 0x8000) != 0;
         }
         e->opaque = opaque;
+        e->all_stp = all_stp;
         last_palette_opaque = opaque;
+        last_palette_all_stp = all_stp;
         e->transp4 = 0;
         e->transp8 = 0;
         for (unsigned i = 0; i < entries; ++i) {
@@ -1864,6 +1970,68 @@ static const void* GetPalette(uint16_t clut, int depth) {
         last_palette_transp8 = e->transp8;
     }
     stats.palettes++;
+    return out;
+}
+
+/* the GXM palette of a fixed-function blend (PROG_TEX_PBLEND*) of a 4-bit
+ * CLUT for a flat primitive of colour r, g, b: what tex_blend_f_cg, or with
+ * sums tex_qblend_f_cg, outputs for each texel, rounded to 8 bits as the GPU
+ * writes it (the source premultiplied, the alpha to write). Kept for the
+ * frame, like GetPalette's. */
+#define BLEND_PALETTE_CACHE 512u
+typedef struct {
+    uint32_t key;   /* clut | mode << 16 | sums << 18 | 1 << 19, 0 when empty */
+    uint32_t color; /* r | g << 8 | b << 16 */
+    uint32_t gen, epoch;
+    const uint32_t* data;
+} BlendPaletteEntry;
+static BlendPaletteEntry blend_palettes[BLEND_PALETTE_CACHE];
+
+static const void* GetBlendPalette(uint16_t clut, unsigned r, unsigned g, unsigned b, int mode,
+                                   bool sums) {
+    static const float factors[4] = {0.5f, 1.0f, 1.0f, 0.25f};
+    int cx = (clut & 63) * 16, cy = (clut >> 6) & 511;
+    uint32_t key = (uint32_t)clut | (uint32_t)mode << 16 | (uint32_t)sums << 18 | 1u << 19;
+    uint32_t color = r | g << 8 | b << 16;
+    BlendPaletteEntry* e =
+        &blend_palettes[((key * 2654435761u) ^ (color * 40503u)) >> 20 & (BLEND_PALETTE_CACHE - 1)];
+    const uint16_t* row = vram_cpu + (size_t)cy * VRAM_W;
+    uint32_t* out;
+    PrepareCpuRead(cx, cy, SDL_min(cx + 15, VRAM_W - 1), cy);
+    if (e->key == key && e->color == color && e->epoch == palette_epoch && e->gen == row_gen[cy]) {
+        return e->data;
+    }
+    if (palette_cursor + 64 > palette_end) {
+        FinishGpu(); /* this frame's palette region is full: drain the GPU and reuse it */
+        ResetPalettes();
+    }
+    out = (uint32_t*)palette_cursor;
+    palette_cursor += 64;
+    for (unsigned i = 0; i < 16; ++i) {
+        unsigned w = row[(cx + i) & (VRAM_W - 1)], c[3] = {r, g, b}, o[3];
+        if (!(w & 0x8000)) {
+            out[i] = 0; /* 0x0000: transparent (the path is for STP-only palettes) */
+            continue;
+        }
+        for (int ch = 0; ch < 3; ++ch) {
+            unsigned t5 = (w >> (5 * ch)) & 31;
+            if (sums) {
+                unsigned k = SDL_min((t5 * c[ch]) >> 7, 31u) >> (mode == 3 ? 2 : 0);
+                o[ch] = (unsigned)((float)k * (255.0f / 31.0f) + 0.5f);
+            } else {
+                float t = (float)((t5 << 3) | (t5 >> 2)) / 255.0f;
+                float f = SDL_min(t * (float)c[ch] / 128.0f, 1.0f) * factors[mode];
+                o[ch] = (unsigned)(f * 255.0f + 0.5f);
+            }
+        }
+        out[i] = o[0] | o[1] << 8 | o[2] << 16 | (mode == 0 ? 128u : 255u) << 24;
+    }
+    e->key = key;
+    e->color = color;
+    e->gen = row_gen[cy];
+    e->epoch = palette_epoch;
+    e->data = out;
+    stats_blend_palettes++;
     return out;
 }
 
@@ -2034,6 +2202,7 @@ static void PrepareTextureRead(uint16_t tpage, uint16_t clut, int umin, int umax
     }
     if (feedback) {
         stats.feedback++;
+        frame_mask_uses++;
         Resolve(x0, pagey + vmin, SDL_min(x1, VRAM_W - 1), pagey + vmax);
         if (cw) {
             Resolve(cx, cy, SDL_min(cx + cw - 1, VRAM_W - 1), cy);
@@ -2148,6 +2317,15 @@ static DrawState FastState(bool textured, bool semi, uint16_t tpage, uint8_t vie
                FootprintOpaque(fp_tpage, fp_umin, fp_umax, fp_vmin, fp_vmax)) {
         s.prog = PROG_TEX_OPAQUE;
         stats.footprint_opaque++;
+    } else if (s.prog == PROG_TEX_NATIVE && semi && !check_mask && !(debug_native & 2) &&
+               (view == VIEW_P4 || view == VIEW_P8) && palette && last_palette_all_stp &&
+               (ab_test == 12 ? ab_phase != 0 : fixed_blend != 0)) {
+        /* every texel blends: the GPU's own blending (see tex_blend_f_cg) */
+        int mode = (tpage >> 5) & 3;
+        s.prog = mode && (ab_test == 15 ? ab_phase != 0 : ps1_add != 0)
+                     ? PROG_TEX_QBLEND1 + mode - 1
+                     : PROG_TEX_BLEND0 + mode;
+        stats.fixed_blend++;
     }
     fp_pending = false;
     s.view = textured ? view : VIEW_NONE;
@@ -2270,6 +2448,25 @@ static int ClipEdge(const ClipVertex* in, int n, ClipVertex* out, bool vertical,
         const ClipVertex* b = &in[i + 1 < n ? i + 1 : 0];
         float da = sign * ((vertical ? a->y : a->x) - bound);
         float db = sign * ((vertical ? b->y : b->x) - bound);
+        if (da >= 0.0f) {
+            out[m++] = *a;
+        }
+        if ((da >= 0.0f) != (db >= 0.0f)) {
+            out[m++] = LerpVertex(a, b, da / (da - db));
+        }
+    }
+    return m;
+}
+
+/* the same in texel space: keeps sign * (u or v - bound) >= 0 */
+static int ClipEdgeUV(const ClipVertex* in, int n, ClipVertex* out, bool use_v, float bound,
+                      float sign) {
+    int m = 0;
+    for (int i = 0; i < n; ++i) {
+        const ClipVertex* a = &in[i];
+        const ClipVertex* b = &in[i + 1 < n ? i + 1 : 0];
+        float da = sign * ((use_v ? a->v : a->u) - bound);
+        float db = sign * ((use_v ? b->v : b->u) - bound);
         if (da >= 0.0f) {
             out[m++] = *a;
         }
@@ -2441,6 +2638,179 @@ static void EmitRectSlow(float x0, float y0, float x1, float y1, int u0, int v0,
 
 /* ----- primitives ----- */
 
+/* a triangle's or a quad's area (v0 v1 v2, v1 v3 v2), in PS1 pixels */
+static float PrimArea(const PrimVertex* v, int count) {
+    float a = fabsf((v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[2].x - v[0].x) * (v[1].y - v[0].y));
+    if (count == 4) {
+        a += fabsf((v[3].x - v[1].x) * (v[2].y - v[1].y) - (v[2].x - v[1].x) * (v[3].y - v[1].y));
+    }
+    return a * 0.5f;
+}
+
+static void CountSemi(const DrawState* s, bool textured, uint8_t view, float area) {
+    int k = IS_TEX_BLEND(s->prog)                     ? SEMI_FIXED
+            : !textured                               ? SEMI_FLAT
+            : s->check_mask                           ? SEMI_MASK
+            : view == VIEW_FB                         ? SEMI_FB
+            : (view == VIEW_P4 || view == VIEW_P8)    ? SEMI_MIXED
+                                                      : SEMI_DIRECT;
+    semi_count[k]++;
+    semi_area[k] += area;
+}
+
+/* ===== trimming the fixed-function blends =====
+ * An explosion's layers are big quads of 4-bit textures, dark or transparent
+ * towards their edges (2026-12-13, the tank's shells at s05a with the camera
+ * behind Snake: up to 690 such primitives over 570 thousand PS1 pixels in a
+ * frame, 8 screens). A texel adds nothing when its palette entry is 0x0000;
+ * with the PS1's 5-bit sums (ps1_add) a texel of B+F or B-F adds nothing when
+ * every channel times the colour is under 128, of B+F/4 under 512. "trim
+ * 0|1" (on): a primitive none of whose texels adds anything is not drawn;
+ * otherwise, when its w is constant (texel coordinates affine on the screen),
+ * it is cut in texel space to the rectangle of the texels that add something,
+ * half a texel of margin round it, which leaves every sample where it was.
+ * That rectangle comes from a scan of the primitive's texel rectangle, kept:
+ * where each 4-bit index occurs. "abtest 14": every other frame. */
+#define TRIM_CACHE 256
+typedef struct {
+    uint32_t page;   /* the page bits (base, depth) + 1, 0 when empty */
+    uint32_t region; /* umin | umax << 8 | vmin << 16 | vmax << 24 */
+    uint32_t stamp;  /* 1 + the band_gen of its rows, summed, when scanned */
+    uint8_t box[16][4]; /* per index: umin, umax, vmin, vmax (umin > umax: absent) */
+} TrimRegion;
+static TrimRegion trim_cache[TRIM_CACHE];
+static int trim_fixed = 1;
+static unsigned trim_skipped, trim_cut, trim_scans, trim_off_frames;
+static double trim_skipped_px, trim_saved_px;
+
+/* where each index of a 4-bit texel rectangle occurs (vram_cpu current
+ * there: PrepareFastTexture ran) */
+static const TrimRegion* TrimScan(uint16_t tpage, int umin, int umax, int vmin, int vmax) {
+    int pagex = (tpage & 15) * 64, pagey = ((tpage >> 4) & 1) * 256;
+    uint32_t page = (tpage & 0x19Fu) + 1u;
+    uint32_t region =
+        (uint32_t)umin | (uint32_t)umax << 8 | (uint32_t)vmin << 16 | (uint32_t)vmax << 24;
+    uint32_t stamp = 1;
+    TrimRegion* e = &trim_cache[((region * 2654435761u) ^ (page * 40503u)) >> 24 & (TRIM_CACHE - 1)];
+    for (int band = (pagey + vmin) >> 3; band <= (pagey + vmax) >> 3; ++band) {
+        stamp += band_gen[band];
+    }
+    if (e->page == page && e->region == region && e->stamp == stamp) {
+        return e;
+    }
+    for (int i = 0; i < 16; ++i) {
+        e->box[i][0] = 255;
+        e->box[i][1] = 0;
+        e->box[i][2] = 255;
+        e->box[i][3] = 0;
+    }
+    for (int v = vmin; v <= vmax; ++v) {
+        const uint16_t* row = vram_cpu + (size_t)(pagey + v) * VRAM_W + pagex;
+        for (int u = umin; u <= umax; ++u) {
+            uint8_t* b = e->box[(row[u >> 2] >> ((u & 3) * 4)) & 15];
+            if (u < b[0]) {
+                b[0] = (uint8_t)u;
+            }
+            if (u > b[1]) {
+                b[1] = (uint8_t)u;
+            }
+            if (v < b[2]) {
+                b[2] = (uint8_t)v;
+            }
+            if (v > b[3]) {
+                b[3] = (uint8_t)v;
+            }
+        }
+    }
+    e->page = page;
+    e->region = region;
+    e->stamp = stamp;
+    trim_scans++;
+    return e;
+}
+
+/* a fixed-function blend of a 4-bit texture: 0 drawn as it is, 1 not drawn
+ * (no texel adds anything), 2 cut to box (texels umin, umax, vmin, vmax) */
+static int TrimFixedBlend(const DrawState* s, uint16_t tpage, uint16_t clut, int umin, int umax,
+                          int vmin, int vmax, const ClipVertex* c, int count, int box[4]) {
+    int mode = BLEND_MODE_OF(s->prog);
+    bool sums = s->prog >= PROG_TEX_QBLEND1;
+    unsigned need = mode == 3 ? 512u : 128u, cmax[3] = {0, 0, 0};
+    const uint16_t* entries = vram_cpu + (size_t)((clut >> 6) & 511) * VRAM_W + (clut & 63) * 16;
+    unsigned adds = 0;
+    const TrimRegion* r;
+    for (int i = 0; i < count; ++i) {
+        cmax[0] = SDL_max(cmax[0], (unsigned)c[i].r);
+        cmax[1] = SDL_max(cmax[1], (unsigned)c[i].g);
+        cmax[2] = SDL_max(cmax[2], (unsigned)c[i].b);
+    }
+    for (int i = 0; i < 16; ++i) {
+        unsigned w = entries[i], t[3] = {w & 31, (w >> 5) & 31, (w >> 10) & 31};
+        if (!w) {
+            continue; /* transparent */
+        }
+        if (mode == 0) {
+            adds |= 1u << i; /* B/2+F/2: any drawn texel halves the background */
+            continue;
+        }
+        for (int ch = 0; ch < 3; ++ch) {
+            if (sums ? t[ch] * cmax[ch] >= need : (t[ch] && cmax[ch])) {
+                adds |= 1u << i;
+                break;
+            }
+        }
+    }
+    if (!adds) {
+        return 1;
+    }
+    r = TrimScan(tpage, umin, umax, vmin, vmax);
+    box[0] = box[2] = 255;
+    box[1] = box[3] = 0;
+    for (int i = 0; i < 16; ++i) {
+        if ((adds >> i & 1) && r->box[i][0] <= r->box[i][1]) {
+            box[0] = SDL_min(box[0], r->box[i][0]);
+            box[1] = SDL_max(box[1], r->box[i][1]);
+            box[2] = SDL_min(box[2], r->box[i][2]);
+            box[3] = SDL_max(box[3], r->box[i][3]);
+        }
+    }
+    if (box[0] > box[1]) {
+        return 1; /* none of the texels that add something is there */
+    }
+    if (box[0] <= umin && box[1] >= umax && box[2] <= vmin && box[3] >= vmax) {
+        return 0;
+    }
+    for (int i = 1; i < count; ++i) {
+        if (c[i].w != c[0].w) {
+            return 0;
+        }
+    }
+    return 2;
+}
+
+/* a triangle cut to the texels of box (see TrimFixedBlend); returns the area
+ * kept, in PS1 pixels */
+static float EmitTrimmedTriangle(const ClipVertex* a, const ClipVertex* b, const ClipVertex* c,
+                                 const TexMap* m, const int box[4]) {
+    ClipVertex p[8], q[8];
+    float area = 0.0f;
+    int n;
+    p[0] = *a;
+    p[1] = *b;
+    p[2] = *c;
+    n = ClipEdgeUV(p, 3, q, false, (float)box[0] - 0.5f, 1.0f);
+    n = n >= 3 ? ClipEdgeUV(q, n, p, false, (float)box[1] + 1.5f, -1.0f) : 0;
+    n = n >= 3 ? ClipEdgeUV(p, n, q, true, (float)box[2] - 0.5f, 1.0f) : 0;
+    n = n >= 3 ? ClipEdgeUV(q, n, p, true, (float)box[3] + 1.5f, -1.0f) : 0;
+    for (int i = 1; i + 1 < n; ++i) {
+        area += fabsf((p[i].x - p[0].x) * (p[i + 1].y - p[0].y) -
+                      (p[i + 1].x - p[0].x) * (p[i].y - p[0].y)) *
+                0.5f;
+        EmitFastTriangle(&p[0], &p[i], &p[i + 1], m);
+    }
+    return area;
+}
+
 static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, bool semi,
                           bool gouraud, uint16_t tpage, uint16_t clut) {
     int minx = v[0].raw_x, maxx = v[0].raw_x, miny = v[0].raw_y, maxy = v[0].raw_y;
@@ -2502,6 +2872,10 @@ static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, boo
             PutVertex(&out[5], &v[2], offset, flags, clut);
         }
         stats.slow++;
+        if (semi) {
+            semi_count[SEMI_SLOW]++;
+            semi_area[SEMI_SLOW] += PrimArea(v, count);
+        }
         MarkDrawn(fx0, fy0, fx1, fy1);
         return;
     }
@@ -2510,9 +2884,13 @@ static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, boo
                            ? PrepareFastTexture(tpage, clut, umin, umax, vmin, vmax, &palette, true)
                            : VIEW_NONE;
         DrawState s = FastState(textured, semi, textured ? tpage : cur_tpage, view, palette);
+        float area = semi ? PrimArea(v, count) : 0.0f;
+        int trim = 0, box[4];
+        if (semi) {
+            CountSemi(&s, textured, view, area);
+        }
         marking_fb_polygon = view == VIEW_FB && fb_polygon_feedback;
         TexMap m = MakeTexMap(textured, tpage);
-        BeforeDraw(fx0, fy0, fx1, fy1, view == VIEW_FB);
         ClipVertex c[4];
         for (int i = 0; i < count; ++i) {
             c[i].x = v[i].x + offset;
@@ -2528,10 +2906,44 @@ static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, boo
             c[i].w = view == VIEW_FB ? 1.0f : v[i].w;
             s.persp |= c[i].w != 1.0f;
         }
+        if (semi && view == VIEW_P4 && IS_TEX_BLEND(s.prog) && trim_mask_safe &&
+            (ab_test == 14 ? ab_phase != 0 : trim_fixed != 0)) {
+            trim = TrimFixedBlend(&s, tpage, clut, umin, umax, vmin, vmax, c, count, box);
+            if (trim == 1) {
+                trim_skipped++;
+                trim_skipped_px += area;
+                marking_fb_polygon = false;
+                return;
+            }
+        }
+        if (semi && view == VIEW_P4 && IS_TEX_BLEND(s.prog) &&
+            (ab_test == 16 ? ab_phase != 0 : pblend != 0)) {
+            bool flat = true;
+            for (int i = 1; i < count; ++i) {
+                flat &= c[i].r == c[0].r && c[i].g == c[0].g && c[i].b == c[0].b;
+            }
+            if (flat) {
+                int mode = BLEND_MODE_OF(s.prog);
+                s.palette = GetBlendPalette(clut, ToByte(c[0].r), ToByte(c[0].g), ToByte(c[0].b),
+                                            mode, s.prog >= PROG_TEX_QBLEND1);
+                s.prog = PROG_TEX_PBLEND0 + mode;
+                stats_pblend++;
+            }
+        }
+        BeforeDraw(fx0, fy0, fx1, fy1, view == VIEW_FB);
         UseState(&s);
-        EmitFastTriangle(&c[0], &c[1], &c[2], &m);
-        if (count == 4) {
-            EmitFastTriangle(&c[1], &c[3], &c[2], &m);
+        if (trim == 2) {
+            float kept = EmitTrimmedTriangle(&c[0], &c[1], &c[2], &m, box);
+            if (count == 4) {
+                kept += EmitTrimmedTriangle(&c[1], &c[3], &c[2], &m, box);
+            }
+            trim_cut++;
+            trim_saved_px += area - kept;
+        } else {
+            EmitFastTriangle(&c[0], &c[1], &c[2], &m);
+            if (count == 4) {
+                EmitFastTriangle(&c[1], &c[3], &c[2], &m);
+            }
         }
     }
     MarkDrawn(fx0, fy0, fx1, fy1);
@@ -2838,6 +3250,17 @@ static int DrawPrimitive(u_long* words, int max_len) {
                                                          v + h - 1, &palette, false)
                                     : VIEW_NONE;
             DrawState s = FastState(textured, semi, cur_tpage, view, palette);
+            if (semi) {
+                CountSemi(&s, textured, view, width * (float)h);
+            }
+            if (semi && view == VIEW_P4 && IS_TEX_BLEND(s.prog) &&
+                (ab_test == 16 ? ab_phase != 0 : pblend != 0)) {
+                int mode = BLEND_MODE_OF(s.prog);
+                s.palette = GetBlendPalette(clut, raw ? 128 : origin.r, raw ? 128 : origin.g,
+                                            raw ? 128 : origin.b, mode, s.prog >= PROG_TEX_QBLEND1);
+                s.prog = PROG_TEX_PBLEND0 + mode;
+                stats_pblend++;
+            }
             TexMap m = MakeTexMap(textured, cur_tpage);
             BeforeDraw(origin.x, origin.y, origin.x + width - 1, origin.y + h - 1, view == VIEW_FB);
             UseState(&s);
@@ -2846,6 +3269,10 @@ static int DrawPrimitive(u_long* words, int max_len) {
                          raw ? 128 : origin.g, raw ? 128 : origin.b, &m, true);
         } else {
             uint16_t flags = (cur_tpage & 0x1FF) | (semi ? F_SEMI : 0) | (raw ? F_RAW : 0);
+            if (semi) {
+                semi_count[SEMI_SLOW]++;
+                semi_area[SEMI_SLOW] += width * (float)h;
+            }
             PrepareTextureRead(cur_tpage, clut, u, u + source_w - 1, v, v + h - 1, true);
             BeforeDraw(origin.x, origin.y, origin.x + width - 1, origin.y + h - 1, false);
             EmitRectSlow(origin.x, origin.y, origin.x + width, origin.y + h, u, v,
@@ -2891,6 +3318,9 @@ static int PushPrim(u_long* packets, int max_len) {
     stats.prims++;
     if ((packets[0] >> 24) & 0x04) {
         stats.textured++;
+    }
+    if (check_mask) {
+        frame_mask_uses++;
     }
     if (Tracing()) {
         char line[256];
@@ -3827,6 +4257,9 @@ static void PlatformBackend_Present(void) {
         trace_frames = 4;
         tracefb_threshold = 0;
     }
+    trim_mask_safe = !frame_fb_reads && !frame_mask_uses;
+    trim_off_frames += !trim_mask_safe;
+    frame_mask_uses = 0;
     frame_fb_reads = 0;
     if (ab_test && fb_scenes_this_frame) {
         ab_phase ^= 1; /* the next game frame draws with the other setting */
@@ -4328,6 +4761,23 @@ void Vita_RenderCommand(const char* cmd) {
     } else if (strncmp(cmd, "footprint", 9) == 0) {
         footprint_opaque = atoi(cmd + 9);
         printf("[gpu] texel footprints %s\n", footprint_opaque ? "on" : "off");
+    } else if (strncmp(cmd, "fixedblend", 10) == 0) {
+        FlushBatch();
+        fixed_blend = atoi(cmd + 10);
+        printf("[gpu] fixed-function blending %s\n", fixed_blend ? "on" : "off");
+    } else if (strncmp(cmd, "ps1add", 6) == 0) {
+        FlushBatch();
+        ps1_add = atoi(cmd + 6);
+        printf("[gpu] PS1 5-bit sums for B+F, B-F, B+F/4 %s\n", ps1_add ? "on" : "off");
+    } else if (strncmp(cmd, "pblend", 6) == 0) {
+        FlushBatch();
+        pblend = atoi(cmd + 6);
+        printf("[gpu] fixed-function blends of flat primitives through palettes %s\n",
+               pblend ? "on" : "off");
+    } else if (strncmp(cmd, "trim", 4) == 0) {
+        FlushBatch();
+        trim_fixed = atoi(cmd + 4);
+        printf("[gpu] trimming the fixed-function blends %s\n", trim_fixed ? "on" : "off");
     } else if (strncmp(cmd, "trace", 5) == 0) {
         trace_frames = atoi(cmd + 5);
         if (trace_frames <= 0) {
@@ -4588,8 +5038,31 @@ void Vita_RenderStatsReport(unsigned frames) {
         printf("\n");
         memset(finish_causes, 0, sizeof(finish_causes));
     }
-    printf("[gpu] texel footprints: %u opaque primitives per frame\n",
-           stats.footprint_opaque / frames);
+    printf("[gpu] texel footprints: %u opaque primitives per frame; fixed-function blending: "
+           "%u semi-transparent ones (%u through palettes of their own, %u palettes made)\n",
+           stats.footprint_opaque / frames, stats.fixed_blend / frames, stats_pblend / frames,
+           stats_blend_palettes / frames);
+    stats_pblend = stats_blend_palettes = 0;
+    {
+        static const char* const kinds[SEMI_KINDS] = {"fixed", "palette with opaque texels",
+                                                      "15-bit", "fb", "mask test", "untextured",
+                                                      "slow path"};
+        printf("[gpu] semi-transparent per frame (primitives, thousands of PS1 pixels):");
+        for (int k = 0; k < SEMI_KINDS; ++k) {
+            printf(" %s %u %.1f;", kinds[k], semi_count[k] / frames,
+                   semi_area[k] / 1000.0 / frames);
+            semi_count[k] = 0;
+            semi_area[k] = 0;
+        }
+        printf("\n");
+    }
+    printf("[gpu] fixed-function blends trimmed per frame: %u not drawn (%.1f thousand PS1 "
+           "pixels), %u cut (%.1f thousand saved); %u texel rectangles scanned, %u frames "
+           "without trimming (mask bits used)\n",
+           trim_skipped / frames, trim_skipped_px / 1000.0 / frames, trim_cut / frames,
+           trim_saved_px / 1000.0 / frames, trim_scans, trim_off_frames);
+    trim_skipped = trim_cut = trim_scans = trim_off_frames = 0;
+    trim_skipped_px = trim_saved_px = 0;
     if (geom_callback) {
         extern uint64_t Vita_GpuThreadTakeGeometryTime(void);
         printf("[gpu] projected geometry: %u of %u polygons per frame (precision %s, mean "

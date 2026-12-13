@@ -288,6 +288,42 @@ static const char tex_opaque_f_w_cg[] = TEX_OPAQUE_F_SOURCE(MOD_W);
 static const char tex_native_f_cg[] = TEX_NATIVE_F_SOURCE(MOD_AFFINE);
 static const char tex_native_f_w_cg[] = TEX_NATIVE_F_SOURCE(MOD_W);
 
+/* textured and semi-transparent with a palette whose every entry is 0x0000
+ * or has the STP bit (smoke, blasts, splashes): every texel blends, so the
+ * GPU's fixed-function blending does the PS1 mode, one program per mode
+ * (BlendInfoOf), much shorter than the programmable blending above. A
+ * transparent texel (alpha 0) adds nothing. uBlend.y: the mode's source
+ * factor (premultiplied here), uBlend.z: the alpha written, which sets the
+ * mask bit as the STP texel does and, for B/2+F/2, is the destination's
+ * factor (1 - 128/255). */
+#define TEX_BLEND_F_SOURCE(MOD) \
+    "float4 main(float4 vColor : TEXCOORD0, float2 vUV : TEXCOORD1,\n" \
+    "    uniform sampler2D tex, uniform float4 uMode, uniform float4 uBlend) : COLOR\n" \
+    "{\n" \
+    "    float4 t = tex2D(tex, vUV);\n" \
+    "    return float4(min(t.rgb * " MOD ", 1.0) * (t.a * uBlend.y), t.a * uBlend.z);\n" \
+    "}\n"
+static const char tex_blend_f_cg[] = TEX_BLEND_F_SOURCE(MOD_AFFINE);
+static const char tex_blend_f_w_cg[] = TEX_BLEND_F_SOURCE(MOD_W);
+
+/* the same for B+F, B-F and B+F/4 with the PS1's arithmetic: the texel's
+ * 5-bit channels times the colour, truncated to 5 bits (at most 31), then the
+ * quarter of B+F/4 truncated too (uBlend.y), as the PS1 writes each primitive
+ * into its 15-bit frame buffer. The 8-bit frame buffer otherwise keeps what
+ * the PS1 drops: the dim texels of an explosion's many overlapping layers
+ * added up into white rectangles. 1/256 covers the rounding of the colour
+ * (its products are multiples of 1/128). */
+#define TEX_QBLEND_F_SOURCE(MOD) \
+    "float4 main(float4 vColor : TEXCOORD0, float2 vUV : TEXCOORD1,\n" \
+    "    uniform sampler2D tex, uniform float4 uMode, uniform float4 uBlend) : COLOR\n" \
+    "{\n" \
+    "    float4 t = tex2D(tex, vUV);\n" \
+    "    float3 f = min(floor(floor(t.rgb * 31.0 + 0.5) * " MOD " + (1.0 / 256.0)), 31.0);\n" \
+    "    return float4(floor(f * uBlend.y) * (1.0 / 31.0), t.a * uBlend.z);\n" \
+    "}\n"
+static const char tex_qblend_f_cg[] = TEX_QBLEND_F_SOURCE(MOD_AFFINE);
+static const char tex_qblend_f_w_cg[] = TEX_QBLEND_F_SOURCE(MOD_W);
+
 /* untextured (flat or gouraud), opaque, no mask test; also VRAM fills */
 static const char flat_f_cg[] =
     "float4 main(float4 vColor : TEXCOORD0, uniform float4 uMode) : COLOR\n"
