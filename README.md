@@ -218,7 +218,9 @@ The PlayStation layout on the Vita's buttons, L1/R1 on the shoulder buttons.
   original cameras both change the view. Its height follows Snake's eyes,
   which bob as he runs, or (Options or pause menu SETTINGS → Camera height)
   the same smoothed, or steady: the floor under him plus his eyes' height
-  smoothed, no bobbing. The scenery was built for the original cameras:
+  smoothed, no bobbing. When a scene takes Snake's place (strapped down for
+  the torture, on the rope down the tower, in the jeep of the escape), the
+  game's own camera stays. The scenery was built for the original cameras:
   expect holes and missing walls.
 - **Pause menu:** under PAUSE (Start): SETTINGS, QUICK SAVE, QUICK LOAD and
   MAIN MENU, chosen with the D-pad or the left stick, Cross or Circle to

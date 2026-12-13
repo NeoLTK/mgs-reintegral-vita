@@ -1,8 +1,18 @@
 diff --git a/source/chara/snake/sna_init.c b/source/chara/snake/sna_init.c
-index 61985eac1c46f9599a41b74e691665d6e9634b94..9f8821c9f832bbc02b651a1c3af2fb0777bc42fb 100644
+index 61985eac1c46f9599a41b74e691665d6e9634b94..a1c7c43a44e258468a05a261e1433eb5d9478f8e 100644
 --- a/source/chara/snake/sna_init.c
 +++ b/source/chara/snake/sna_init.c
-@@ -193,6 +193,14 @@ ACTPACK weapon_actions_8009ED8C[10] =
+@@ -25,6 +25,9 @@
+ #ifdef MGS_NATIVE
+ #include "mgs_player.h"
+ #endif
++#ifdef __vita__
++extern CONTROL *vita_snake_control; /* game/camera.c: the third-person view follows it */
++#endif
+ 
+ SnaInitWork *SECTION(".sbss") sna_800ABBA0;
+ int          SECTION(".sbss") gSnaMoveDir_800ABBA4;
+@@ -193,6 +196,14 @@ ACTPACK weapon_actions_8009ED8C[10] =
      {&NoneStill,     NULL,          &AllTrans, &NoneDamage,  &PSG1Attack,     &e6_8009ED48[3], &e7_8009ED68}
  };
  
@@ -17,7 +27,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..9f8821c9f832bbc02b651a1c3af2fb07
  void *dword_8009EEA4[] = {
      sna_anim_idle_8005275C,
      sna_anim_crouch_800527DC,
-@@ -1918,7 +1926,7 @@ static inline int sna_weapon_switching_helper2_800511BC(SnaInitWork *work, int c
+@@ -1918,7 +1929,7 @@ static inline int sna_weapon_switching_helper2_800511BC(SnaInitWork *work, int c
      work->field_926 = 0;
      work->field_924 = 0;
      work->field_908_weapon_actor = pWeaponActor;
@@ -26,7 +36,20 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..9f8821c9f832bbc02b651a1c3af2fb07
  
      return 0;
  }
-@@ -8368,7 +8376,7 @@ static inline void InitEmpty(SnaInitWork *work)
+@@ -8260,6 +8271,12 @@ static void Die(SnaInitWork *work)
+     {
+         GM_PlayerControl = 0;
+     }
++#ifdef __vita__
++    if (vita_snake_control == pCtrl)
++    {
++        vita_snake_control = NULL;
++    }
++#endif
+ 
+     if (GM_PlayerBody == &work->body)
+     {
+@@ -8368,7 +8385,7 @@ static inline void InitEmpty(SnaInitWork *work)
  
      sna_800515BC(work, 0);
  
@@ -35,11 +58,31 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..9f8821c9f832bbc02b651a1c3af2fb07
      work->field_A28 = 450;
      work->field_A44 = work->control.mov;
      work->field_A60 = work->control.mov;
+@@ -8514,6 +8531,9 @@ static inline int GetResources(SnaInitWork *work, int name, int where)
+     GM_ConfigObjectLight(body, work->light);
+ 
+     GM_PlayerControl = control;
++#ifdef __vita__
++    vita_snake_control = control; /* the one the third-person view follows */
++#endif
+     GM_PlayerPosition = work->control.mov;
+     GM_PlayerBody = body;
+ 
 diff --git a/source/chara/snake_vr/sna_init.c b/source/chara/snake_vr/sna_init.c
-index c6f0101088ce4736e205292a0b12e44e13cc816d..30018472c9ff87a8cf334943093d62e98710e1b5 100644
+index c6f0101088ce4736e205292a0b12e44e13cc816d..7d4110d31906d92465e815a4ef386c5e6ef713e6 100644
 --- a/source/chara/snake_vr/sna_init.c
 +++ b/source/chara/snake_vr/sna_init.c
-@@ -149,6 +149,10 @@ ACTPACK weapon_actions_8009ED8C[10] =
+@@ -24,6 +24,9 @@
+ #include "takabe/goggleir.h"
+ #include "weapon/weapon.h"
+ #include "strcode.h"
++#ifdef __vita__
++extern CONTROL *vita_snake_control; /* game/camera.c: the third-person view follows it */
++#endif
+ 
+ int          SECTION(".sbss") gSnaMoveDir_800ABBA4;
+ int          SECTION(".sbss") dword_800ABBA8;
+@@ -149,6 +152,10 @@ ACTPACK weapon_actions_8009ED8C[10] =
      {&NoneStill,     NULL,          &AllTrans, &NoneDamage,  &PSG1Attack,     &e6_8009ED48[3], &e7_8009ED68}
  };
  
@@ -50,7 +93,7 @@ index c6f0101088ce4736e205292a0b12e44e13cc816d..30018472c9ff87a8cf334943093d62e9
  void *dword_8009EEA4[] = {
      sna_anim_idle_8005275C,
      sna_anim_crouch_800527DC,
-@@ -1839,7 +1843,7 @@ static inline int sna_weapon_switching_helper2_800511BC(SnaInitWork *work, int c
+@@ -1839,7 +1846,7 @@ static inline int sna_weapon_switching_helper2_800511BC(SnaInitWork *work, int c
      work->field_926 = 0;
      work->field_924 = 0;
      work->field_908_weapon_actor = pWeaponActor;
@@ -59,7 +102,20 @@ index c6f0101088ce4736e205292a0b12e44e13cc816d..30018472c9ff87a8cf334943093d62e9
  
      return 0;
  }
-@@ -7907,7 +7911,7 @@ static inline void InitEmpty(SnaInitWork *work)
+@@ -7797,6 +7804,12 @@ static void Die(SnaInitWork *work)
+     {
+         GM_PlayerControl = 0;
+     }
++#ifdef __vita__
++    if (vita_snake_control == pCtrl)
++    {
++        vita_snake_control = NULL;
++    }
++#endif
+ 
+     if (GM_PlayerBody == &work->body)
+     {
+@@ -7907,7 +7920,7 @@ static inline void InitEmpty(SnaInitWork *work)
  
      sna_800515BC(work, 0);
  
@@ -68,8 +124,18 @@ index c6f0101088ce4736e205292a0b12e44e13cc816d..30018472c9ff87a8cf334943093d62e9
      work->field_A28 = 450;
      work->field_A44 = work->control.mov;
      work->field_A60 = work->control.mov;
+@@ -8052,6 +8065,9 @@ static inline int GetResources(SnaInitWork *work, int scriptData, int scriptBind
+     GM_ConfigObjectLight(body, work->light);
+ 
+     GM_PlayerControl = control;
++#ifdef __vita__
++    vita_snake_control = control; /* the one the third-person view follows */
++#endif
+     GM_PlayerPosition = work->control.mov;
+     GM_PlayerBody = body;
+ 
 diff --git a/source/game/camera.c b/source/game/camera.c
-index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..48a6df2411ed87be57bd1056bae7ab17e8044cdb 100644
+index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..746a93357c76932b1e6bc9339573a94ac7e08a96 100644
 --- a/source/game/camera.c
 +++ b/source/game/camera.c
 @@ -18,6 +18,10 @@ STATIC int     SECTION(".sbss") dword_800ABA84; // UNUSED
@@ -100,7 +166,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..48a6df2411ed87be57bd1056bae7ab17
          GV_SubVec3(&GM_Camera.position, &svec_800ABA88, &vec);
          GV_AddVec3(&vec, &gUnkCameraStruct2_800B7868.position, &gUnkCameraStruct2_800B7868.position);
  
-@@ -921,6 +935,667 @@ void GM_PanCamera(SVECTOR *pan)
+@@ -921,6 +935,766 @@ void GM_PanCamera(SVECTOR *pan)
      GV_AddVec3(&svec_800ABA88, pan, &svec_800ABA88);
  }
  
@@ -142,6 +208,12 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..48a6df2411ed87be57bd1056bae7ab17
 +   be followed: the elevator panel (game/evpanel.c), which hides him and puts
 +   the camera in front of its buttons (Vita_TpsHold) */
 +static int vita_tps_hold;
++/* the player's own Snake (chara/snake/sna_init.c, snake_vr for the VR
++   missions): the only one the third-person view follows. Another actor
++   taking the player's place keeps the scene's camera: Snake strapped down
++   for the torture (chara/torture/torture.c), the rope down the tower, the
++   escape in the jeep. */
++CONTROL *vita_snake_control;
 +extern int vita_view_toggle;   /* double taps not handled yet (vita_input.c): */
 +extern int vita_follow_toggle; /* the centre's left half, its right half */
 +void Vita_RightStick(int *x, int *y); /* -128..127 each, 0 in the dead zone */
@@ -175,8 +247,10 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..48a6df2411ed87be57bd1056bae7ab17
 +static SVECTOR tps_shown_eye, tps_shown_at;  /* the view last shown (Act) */
 +static int     tps_corner_wait;              /* frames the corner's view was waited for */
 +static int     tps_corner_seen;              /* the corner's frame count, last frame */
++static int     tps_wall_wait;                /* frames against a wall, no corner counted yet */
 +#define TPS_BLEND_FRAMES 30                  /* as long as the game's blends */
 +#define TPS_CORNER_WAIT  15                  /* the corner's view comes after 10 */
++#define TPS_WALL_GRACE   8                   /* the press brings Snake to the wall in 8 */
 +
 +/* The view shown (gUnkCameraStruct2_800B7868) eased a step from tps_blend_eye
 +   and tps_blend_at towards eye and at, its angles made of it: a blend of the
@@ -198,6 +272,30 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..48a6df2411ed87be57bd1056bae7ab17
 +    tps_blend_at = tps_shown_at;
 +    tps_blend_in = tps_blend_out = 0;
 +    *frames = TPS_BLEND_FRAMES;
++}
++
++/* The way back to the third-person view (off a wall, the elevator panel):
++   from the view shown when it began (tps_blend_eye, tps_blend_at, kept) to
++   the live one, eased in and out, the live view reached exactly on its last
++   frame. Eased a quarter a frame towards the live view instead, it lagged
++   behind it while Snake walked off, and the step after its last frame jumped,
++   a stride or two from the wall. left: the blend's frames still to come. */
++static void TpsBlendRamp(SVECTOR *eye, SVECTOR *at, int left)
++{
++    float s = (float)(TPS_BLEND_FRAMES - left) / TPS_BLEND_FRAMES;
++    int   w = (int)(s * s * (3.0f - 2.0f * s) * 4096.0f);
++    SVECTOR from = tps_blend_eye, to = tps_blend_at;
++
++    from.vx += (short)((eye->vx - tps_blend_eye.vx) * w >> 12);
++    from.vy += (short)((eye->vy - tps_blend_eye.vy) * w >> 12);
++    from.vz += (short)((eye->vz - tps_blend_eye.vz) * w >> 12);
++    to.vx += (short)((at->vx - tps_blend_at.vx) * w >> 12);
++    to.vy += (short)((at->vy - tps_blend_at.vy) * w >> 12);
++    to.vz += (short)((at->vz - tps_blend_at.vz) * w >> 12);
++    gUnkCameraStruct2_800B7868.position = from;
++    gUnkCameraStruct2_800B7868.target = to;
++    MakeRotate(&gUnkCameraStruct2_800B7868.position, &gUnkCameraStruct2_800B7868.target,
++               &gUnkCameraStruct2_800B7868.rotate, &gUnkCameraStruct2_800B7868.track);
 +}
 +
 +/* A scene that wants the game's camera although Snake could be followed
@@ -282,6 +380,20 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..48a6df2411ed87be57bd1056bae7ab17
 +
 +    v5_axis[0] = v5_pos[0] - behind * sinf(V5Angle(v5_yaw));
 +    v5_axis[1] = v5_pos[2] - behind * cosf(V5Angle(v5_yaw));
++}
++
++/* the fluid follow held still (Snake against a wall, the game's view
++   awaited): its state is the view shown, so that it goes on from there
++   without a jolt when he leaves the wall straight away */
++static void V5Hold(void)
++{
++    v5_valid = 1;
++    v5_yaw = (float)tps_yaw;
++    v5_turn = 0.0f;
++    v5_pos[0] = tps_target.vx;
++    v5_pos[1] = tps_target.vy;
++    v5_pos[2] = tps_target.vz;
++    v5_vel[0] = v5_vel[1] = v5_vel[2] = 0.0f;
 +}
 +
 +/* one frame of the fluid follow: the point looked at and the yaw */
@@ -464,6 +576,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..48a6df2411ed87be57bd1056bae7ab17
 +static int TpsMode(void)
 +{
 +    if (!vita_camera_view || !GM_PlayerControl || !GM_PlayerControl->map || vita_tps_hold ||
++        GM_PlayerControl != vita_snake_control ||
 +        GM_Camera.first_person != 0 || (GM_Camera.flag & 0x100) ||
 +        (GM_GameStatus & (STATE_DEMO | STATE_PADDEMO | STATE_PADRELEASE |
 +                          STATE_CUT_IN | STATE_GAME_OVER)) ||
@@ -518,6 +631,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..48a6df2411ed87be57bd1056bae7ab17
 +    SVECTOR rot, dir, want, hit, eye;
 +    int     sx, sy, lx, ly, track, len, diff, step, speed, origin, manual;
 +    int     facing, mode, moving, distance, wall;
++    int     holding = 0; /* at a wall, the game's view awaited: the angle kept */
 +
 +    if (GV_PauseLevel != 0)
 +    {
@@ -569,18 +683,50 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..48a6df2411ed87be57bd1056bae7ab17
 +       Snake has stayed there 10 frames (GM_CheckBehindCamera counts them),
 +       eased from the view on screen: the third-person view stays until then,
 +       the game's blend starts from it rather than from the stage's camera
-+       shown meanwhile (two blends, the second from a wrong place) */
-+    if (mode == TPS_WALL && tps_active && !(GM_GameStatus & STATE_BEHIND_CAMERA) &&
-+        GM_800AB448 > 0 && GM_800AB448 != tps_corner_seen && tps_corner_wait < TPS_CORNER_WAIT)
++       shown meanwhile (two blends, the second from a wrong place). The count
++       may start a few frames late: the press brings Snake to the wall over 8
++       frames (sna_init.c, pVec_800ABBCC), into a corner's zone that hugs the
++       wall (the cells): the third-person view also stays for those, and the
++       stage's view only comes against a wall without a corner. */
++    if (mode == TPS_WALL && tps_active && !(GM_GameStatus & STATE_BEHIND_CAMERA))
 +    {
-+        tps_corner_wait++;
-+        mode = TPS_ON;
++        int counting = GM_800AB448 > 0 && GM_800AB448 != tps_corner_seen;
++        if (counting ? tps_corner_wait < TPS_CORNER_WAIT : tps_wall_wait < TPS_WALL_GRACE)
++        {
++            if (counting)
++            {
++                tps_corner_wait++;
++            }
++            else
++            {
++                tps_wall_wait++;
++            }
++            mode = TPS_ON;
++            /* Snake has turned his back to the wall, facing the camera: no
++               follow meanwhile, which would turn it towards the wall, and the
++               angle he came with is the one found again off the wall */
++            holding = 1;
++        }
 +    }
 +    else
 +    {
 +        tps_corner_wait = 0;
++        tps_wall_wait = 0;
 +    }
 +    tps_corner_seen = GM_800AB448;
++    {
++        /* each change against a wall, for the log */
++        static int wall_state = -1;
++        int state = (mode == TPS_WALL) | ((TpsMode() == TPS_WALL) << 1) | ((GM_800AB448 > 0) << 2) |
++                    (((GM_GameStatus & STATE_BEHIND_CAMERA) != 0) << 3);
++        if (state != wall_state && (state != 0 || wall_state > 0))
++        {
++            printf("[camera] wall: against %d, stage view %d, corner count %d, corner view %d,"
++                   " waited %d+%d\n", (state >> 1) & 1, state & 1, GM_800AB448, (state >> 3) & 1,
++                   tps_wall_wait, tps_corner_wait);
++        }
++        wall_state = state;
++    }
 +    if (mode != TPS_ON)
 +    {
 +        tps_blend_in = 0; /* the stage's camera, or none to come back from */
@@ -588,8 +734,12 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..48a6df2411ed87be57bd1056bae7ab17
 +        {
 +            tps_active = 0;
 +            /* the wall-hugging view: when Snake leaves the wall, the camera
-+               comes back where it was rather than behind his back */
-+            tps_resume = mode == TPS_WALL;
++               comes back where it was rather than behind his back, also when
++               the game's camera took over while he was against it */
++            tps_resume = mode == TPS_WALL || (GM_PlayerStatus & PLAYER_CAUTION) != 0;
++            printf("[camera] third-person view off: %s (game 0x%08x, player 0x%08x)\n",
++                   tps_resume ? "against a wall" : "the game's camera",
++                   (unsigned)GM_GameStatus, (unsigned)GM_PlayerStatus);
 +            if (mode == TPS_OFF)
 +            {
 +                sub_8002ED68(0); /* the pad origin of the stage's camera */
@@ -641,6 +791,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..48a6df2411ed87be57bd1056bae7ab17
 +    facing = GM_SnakeCamera.rotate2.vy & 0xFFF;
 +    if (!tps_active)
 +    {
++        printf("[camera] third-person view on: %s\n", tps_resume ? "where it was" : "behind Snake");
 +        if (!tps_resume)
 +        {
 +            tps_yaw = facing; /* behind Snake */
@@ -670,11 +821,19 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..48a6df2411ed87be57bd1056bae7ab17
 +    }
 +    tps_pitch = camera_clamp(tps_pitch + sy * speed / 800, TPS_PITCH_MIN, TPS_PITCH_MAX);
 +
-+    moving = (GM_PlayerStatus & PLAYER_MOVE) != 0;
++    moving = (GM_PlayerStatus & PLAYER_MOVE) != 0 && !holding;
 +    diff = GV_DiffDirS(tps_yaw, facing);
 +    if (vita_camera_follow == 5)
 +    {
-+        V5Follow(&eye, facing, manual, tps_track);
++        if (holding)
++        {
++            GV_NearExp2V(&tps_target, &eye, 3);
++            V5Hold(); /* goes on from the angle kept and the point shown */
++        }
++        else
++        {
++            V5Follow(&eye, facing, manual, tps_track);
++        }
 +    }
 +    else if (vita_camera_follow <= 2)
 +    {
@@ -684,6 +843,11 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..48a6df2411ed87be57bd1056bae7ab17
 +        {
 +            tps_yaw = (tps_yaw + diff / TPS_EASE) & 0xFFF;
 +        }
++    }
++    else if (holding)
++    {
++        tps_moved = 0; /* no swing for the stop at the wall */
++        tps_swing = 0;
 +    }
 +    else
 +    {
@@ -753,7 +917,8 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..48a6df2411ed87be57bd1056bae7ab17
 +    {
 +        /* back from the game's view (the elevator panel, a wall) */
 +        tps_blend_in--;
-+        TpsBlendStep(&gUnkCameraStruct2_800B7868.position, &gUnkCameraStruct2_800B7868.target);
++        TpsBlendRamp(&gUnkCameraStruct2_800B7868.position, &gUnkCameraStruct2_800B7868.target,
++                     tps_blend_in);
 +    }
 +    if (vita_camera_follow == 5)
 +    {
@@ -768,7 +933,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..48a6df2411ed87be57bd1056bae7ab17
  static void Act(GV_ACT *work)
  {
      int changed;
-@@ -960,6 +1635,11 @@ static void Act(GV_ACT *work)
+@@ -960,6 +1734,11 @@ static void Act(GV_ACT *work)
              camera_act_helper4_8002F78C();
          }
  
