@@ -39,7 +39,7 @@ index d67d70aee35ad39190a0b2f6a5a1a77b90d2adc1..b430af87dc595df7210cebc37cc2f42c
                  zone = &control->map->hzd->def->zones[ addr2 ];
                  work->control.mov.vx = zone->x;
 diff --git a/source/chara/snake/sna_init.c b/source/chara/snake/sna_init.c
-index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e650c8a26c 100644
+index 61985eac1c46f9599a41b74e691665d6e9634b94..56ee0ee41b4e4ff7f9c7cff97c11036884f46cd6 100644
 --- a/source/chara/snake/sna_init.c
 +++ b/source/chara/snake/sna_init.c
 @@ -25,6 +25,9 @@
@@ -130,7 +130,58 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
  
              if ((GM_Camera.first_person == 0) && (--work->field_A20 == 0))
              {
-@@ -1918,7 +1978,7 @@ static inline int sna_weapon_switching_helper2_800511BC(SnaInitWork *work, int c
+@@ -1421,8 +1481,50 @@ void sna_knockdown_getup_80050668(SnaInitWork *work)
+     }
+ }
+ 
++#ifdef __vita__
++/* Against a wall the stick keeps the meaning it had in the third-person view
++   he came with, under the game's own view (game/camera.c). On a ledge, where
++   letting go of the wall is a fall (over the blast furnace), a stick that
++   points at the wall in the view shown holds him there too, as it would with
++   the game's controls. */
++#define LEDGE_AWAY 500 /* he stands 450 from a wall he lets go of */
++#define LEDGE_DROP 500
++
++static int VitaHoldsLedge(SnaInitWork *work)
++{
++    int      seen = Vita_TpsStickSeen(work->field_9B0_pad_ptr->dir);
++    int      levels[2], i, found;
++    SVECTOR *wall, at;
++
++    for (i = 0; seen >= 0 && i < work->control.n_touches; i++)
++    {
++        wall = &work->control.vecs[i];
++        if (GV_DiffDirAbs(seen, GV_VecDir2(wall)) <= 896) /* as for the stick itself */
++        {
++            GV_LenVec3(wall, &at, GV_VecLen3(wall), LEDGE_AWAY);
++            at.vx = work->control.mov.vx + wall->vx - at.vx;
++            at.vy = work->control.mov.vy;
++            at.vz = work->control.mov.vz + wall->vz - at.vz;
++            found = HZD_LevelHazardCheck(work->control.map->hzd, &at, HZD_CHK_FLOOR);
++            HZD_GetLevelHeight(levels);
++            if (!(found & 1) || levels[0] < work->control.levels[0] - LEDGE_DROP)
++            {
++                return 1;
++            }
++        }
++    }
++    return 0;
++}
++#endif
++
+ int sub_800507D8(SnaInitWork *work)
+ {
++#ifdef __vita__
++    if (dword_800ABBC4 == 0 && work->field_A38_local_data == 0 && VitaHoldsLedge(work))
++    {
++        dword_800ABBC4 = 1; /* as pushed straight into it: he stays where he is */
++    }
++#endif
+     if (dword_800ABBC4 == 0 && work->field_A38_local_data == 0)
+     {
+         work->field_A28 = 450;
+@@ -1918,7 +2020,7 @@ static inline int sna_weapon_switching_helper2_800511BC(SnaInitWork *work, int c
      work->field_926 = 0;
      work->field_924 = 0;
      work->field_908_weapon_actor = pWeaponActor;
@@ -139,7 +190,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
  
      return 0;
  }
-@@ -1926,6 +1986,9 @@ static inline int sna_weapon_switching_helper2_800511BC(SnaInitWork *work, int c
+@@ -1926,6 +2028,9 @@ static inline int sna_weapon_switching_helper2_800511BC(SnaInitWork *work, int c
  void sna_weapon_switching_800511BC(SnaInitWork *work, int callback)
  {
      int temp_s1_2;
@@ -149,7 +200,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
  
      if (GM_Weapon != work->field_91C_weapon_idx)
      {
-@@ -1947,6 +2010,15 @@ void sna_weapon_switching_800511BC(SnaInitWork *work, int callback)
+@@ -1947,6 +2052,15 @@ void sna_weapon_switching_800511BC(SnaInitWork *work, int callback)
          return;
      }
  
@@ -165,7 +216,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
      if (sna_weapon_switching_helper2_800511BC(work, callback) < 0)
      {
          return;
-@@ -1955,6 +2027,16 @@ void sna_weapon_switching_800511BC(SnaInitWork *work, int callback)
+@@ -1955,6 +2069,16 @@ void sna_weapon_switching_800511BC(SnaInitWork *work, int callback)
      temp_s1_2 = work->field_920_tbl;
      GM_WeaponChanged = 0;
  
@@ -182,7 +233,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
      if (temp_s1_2 & 0x200)
      {
          sub_8004EB74(work);
-@@ -2071,6 +2153,13 @@ void sna_800515BC(SnaInitWork *work, int a2)
+@@ -2071,6 +2195,13 @@ void sna_800515BC(SnaInitWork *work, int a2)
      {
          pfnEquip = *ppfnEquip;
  
@@ -196,7 +247,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
          if ( (GM_Item == 2) || (GM_Item == 3) || (GM_Item == 4) )
          {
              pItemActor = pfnEquip(&work->control, &work->body, 0);
-@@ -2316,6 +2405,15 @@ void sna_80051DA0(SnaInitWork *work)
+@@ -2316,6 +2447,15 @@ void sna_80051DA0(SnaInitWork *work)
      short var_a0;
      short var_a2;
  
@@ -212,7 +263,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
      // status is passed using the wrong type here
      GM_CheckShukanReverse((unsigned short *)&status);
      GM_CheckShukanReverseAnalog(&ldy);
-@@ -2342,7 +2440,11 @@ void sna_80051DA0(SnaInitWork *work)
+@@ -2342,7 +2482,11 @@ void sna_80051DA0(SnaInitWork *work)
  
      if (work->field_A26_stance == GROUND)
      {
@@ -224,7 +275,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
          {
              temp_v0 = work->field_A2A;
              var_s1 += temp_v0;
-@@ -2369,6 +2471,15 @@ void sna_80051DA0(SnaInitWork *work)
+@@ -2369,6 +2513,15 @@ void sna_80051DA0(SnaInitWork *work)
      var_a2 = 1;
      var_a0 = 1;
  
@@ -240,7 +291,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
      if (status & PAD_UP)
      {
          if (temp_a1 & 0xff)
-@@ -2415,12 +2526,27 @@ void sna_80051FD0(SnaInitWork *work)
+@@ -2415,12 +2568,27 @@ void sna_80051FD0(SnaInitWork *work)
  
      short_arr = work->field_9D0;
      uVar2 = work->field_9B0_pad_ptr->status;
@@ -268,7 +319,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
          if (uVar2 & PAD_LEFT)
          {
              if ((uVar3 & 0xff) != 0)
-@@ -2490,8 +2616,19 @@ void sna_fn_80052120(SnaInitWork *work, int time)
+@@ -2490,8 +2658,19 @@ void sna_fn_80052120(SnaInitWork *work, int time)
                  return;
              }
  
@@ -288,7 +339,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
  
              if ((press & PAD_CROSS) != 0)
              {
-@@ -2662,6 +2799,14 @@ void sna_fn_800525F8(SnaInitWork *work, int time)
+@@ -2662,6 +2841,14 @@ void sna_fn_800525F8(SnaInitWork *work, int time)
          }
          work->control.turn.vx = 0;
      }
@@ -303,7 +354,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
      else
      {
          sna_80051DA0(work);
-@@ -5444,6 +5589,20 @@ void sna_anim_psg1_80056DDC(SnaInitWork *work, int time)
+@@ -5444,6 +5631,20 @@ void sna_anim_psg1_80056DDC(SnaInitWork *work, int time)
      if (work->field_A3A < 3)
      {
          GM_SetPlayerStatusFlag(PLAYER_MENU_DISABLE);
@@ -324,7 +375,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
      }
  
      switch (work->field_A3A)
-@@ -5496,6 +5655,9 @@ void sna_anim_psg1_80056DDC(SnaInitWork *work, int time)
+@@ -5496,6 +5697,9 @@ void sna_anim_psg1_80056DDC(SnaInitWork *work, int time)
          GM_ClearPlayerStatusFlag(PLAYER_MENU_DISABLE | PLAYER_SQUAT);
          sna_clear_invuln_8004F2EC(work);
          work->control.turn.vx = work->field_A2A;
@@ -334,7 +385,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
          SetAction_8004E22C(work, SET, 4);
          work->field_A3A = 4;
          break;
-@@ -5528,6 +5690,9 @@ void sna_anim_stinger_800570C0(SnaInitWork *work, int time)
+@@ -5528,6 +5732,9 @@ void sna_anim_stinger_800570C0(SnaInitWork *work, int time)
          work->field_A26_stance = STAND;
          GM_ClearPlayerStatusFlag(PLAYER_MENU_DISABLE | PLAYER_GROUND |
                                            PLAYER_SQUAT);
@@ -344,7 +395,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
      }
  }
  
-@@ -6171,6 +6336,12 @@ void sna_anim_psg1_helper_80057FD4(SnaInitWork* work, int time)
+@@ -6171,6 +6378,12 @@ void sna_anim_psg1_helper_80057FD4(SnaInitWork* work, int time)
          {
              work->field_A44.pad = 0;
              work->field_A52 = dpad_status;
@@ -357,7 +408,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
          }
  
          pShortArr = work->field_9D0;
-@@ -7684,6 +7855,26 @@ static inline void sna_init_main_logic_helper6_800596FC(SnaInitWork *work)
+@@ -7684,6 +7897,26 @@ static inline void sna_init_main_logic_helper6_800596FC(SnaInitWork *work)
          {
              sub_8004EB74(work);
              GM_SetPlayerStatusFlag(PLAYER_NORMAL_WATCH);
@@ -384,7 +435,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
          }
      }
      else
-@@ -7866,6 +8057,18 @@ void sna_init_main_logic_800596FC(SnaInitWork *work)
+@@ -7866,6 +8099,18 @@ void sna_init_main_logic_800596FC(SnaInitWork *work)
      }
      else
      {
@@ -403,7 +454,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
          work->field_9C8_anim_update_fn_3p(work, frame);
      }
  
-@@ -7995,6 +8198,357 @@ static inline void sna_act_helper2_8005AD10(SnaInitWork *work)
+@@ -7995,6 +8240,357 @@ static inline void sna_act_helper2_8005AD10(SnaInitWork *work)
      }
  }
  
@@ -761,7 +812,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
  static void Act(SnaInitWork *work)
  {
      SVECTOR vec;
-@@ -8006,6 +8560,14 @@ static void Act(SnaInitWork *work)
+@@ -8006,6 +8602,14 @@ static void Act(SnaInitWork *work)
  
      GM_ClearPlayerStatusFlag(PLAYER_MOVE_WATCH);
  
@@ -776,7 +827,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
      if ( sna_act_helper_8005AD10(work) )
      {
          return;
-@@ -8058,7 +8620,39 @@ static void Act(SnaInitWork *work)
+@@ -8058,7 +8662,39 @@ static void Act(SnaInitWork *work)
  
      height = (short)work->body.height;
  
@@ -816,7 +867,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
  
      if ( sna_sub_8004E358(work, SNA_FLAG2_UNK1) )
      {
-@@ -8071,6 +8665,18 @@ static void Act(SnaInitWork *work)
+@@ -8071,6 +8707,18 @@ static void Act(SnaInitWork *work)
  
      level = work->control.levels[0];
      work->control.hzd_height = HzdHeights_8009EEC4[work->field_A26_stance] + level;
@@ -835,7 +886,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
  
      if ( (work->control.skip_flag & CTRL_BOTH_CHECK) && (work->field_798_p_height < 750) )
      {
-@@ -8169,6 +8775,20 @@ static void Act(SnaInitWork *work)
+@@ -8169,6 +8817,20 @@ static void Act(SnaInitWork *work)
  
      if ( ((GM_Camera.first_person != 0) && GM_CheckPlayerStatusFlag(PLAYER_NORMAL_WATCH)) || GM_CheckPlayerStatusFlag(PLAYER_INTRUDE) )
      {
@@ -856,7 +907,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
          GV_NearExp4V(&GM_SnakeCamera.position.vx, &work->field_A60.vx, 3);
      }
      else
-@@ -8210,6 +8830,10 @@ static void Act(SnaInitWork *work)
+@@ -8210,6 +8872,10 @@ static void Act(SnaInitWork *work)
      {
          GM_SetPlayerStatusFlag(PLAYER_MOVE_WATCH);
      }
@@ -867,7 +918,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
  }
  
  static void Die(SnaInitWork *work)
-@@ -8260,6 +8884,12 @@ static void Die(SnaInitWork *work)
+@@ -8260,6 +8926,12 @@ static void Die(SnaInitWork *work)
      {
          GM_PlayerControl = 0;
      }
@@ -880,7 +931,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
  
      if (GM_PlayerBody == &work->body)
      {
-@@ -8362,13 +8992,23 @@ static inline void InitEmpty(SnaInitWork *work)
+@@ -8362,13 +9034,23 @@ static inline void InitEmpty(SnaInitWork *work)
      work->field_844 = -1;
      work->field_91C_weapon_idx = -2;
  
@@ -905,7 +956,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..6f14ac317dd81eb74037eca70e81b8e6
      work->field_A28 = 450;
      work->field_A44 = work->control.mov;
      work->field_A60 = work->control.mov;
-@@ -8514,6 +9154,9 @@ static inline int GetResources(SnaInitWork *work, int name, int where)
+@@ -8514,6 +9196,9 @@ static inline int GetResources(SnaInitWork *work, int name, int where)
      GM_ConfigObjectLight(body, work->light);
  
      GM_PlayerControl = control;
@@ -1204,7 +1255,7 @@ index bd3abd4480a0269d48391b476514463bd647417f..13586856df80e0a4dd6d61e9641876af
      work->field_58 = 0;
      work->field_5E = 2;
 diff --git a/source/game/camera.c b/source/game/camera.c
-index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..4b012ba685941a04eb194fafaaa95ab6621c000e 100644
+index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..5b41eb04e655c44bcc59b913ec021b5baec7e279 100644
 --- a/source/game/camera.c
 +++ b/source/game/camera.c
 @@ -18,6 +18,10 @@ STATIC int     SECTION(".sbss") dword_800ABA84; // UNUSED
@@ -1235,7 +1286,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..4b012ba685941a04eb194fafaaa95ab6
          GV_SubVec3(&GM_Camera.position, &svec_800ABA88, &vec);
          GV_AddVec3(&vec, &gUnkCameraStruct2_800B7868.position, &gUnkCameraStruct2_800B7868.position);
  
-@@ -921,6 +935,1365 @@ void GM_PanCamera(SVECTOR *pan)
+@@ -921,6 +935,1402 @@ void GM_PanCamera(SVECTOR *pan)
      GV_AddVec3(&svec_800ABA88, pan, &svec_800ABA88);
  }
  
@@ -1489,6 +1540,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..4b012ba685941a04eb194fafaaa95ab6
 +static int     tps_track = TPS_TRACK;
 +static SVECTOR tps_target;
 +static int     tps_origin;   /* the controls' frame given to the game last */
++static int     tps_keeps;    /* ...and still given to it, though its own view is shown */
 +static int     tps_moved;    /* smooth: the left stick was held (a stop to come) */
 +static int     tps_still;    /* smooth: frames since it was released */
 +static int     tps_swing;    /* smooth: swinging behind Snake after a stop */
@@ -2108,7 +2160,8 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..4b012ba685941a04eb194fafaaa95ab6
 +   stage's view with the third-person controls; TPS_OFF: the stage's camera */
 +enum { TPS_OFF, TPS_ON, TPS_WALL };
 +
-+static int TpsMode(void)
++/* the third-person mode applies: Snake is the player's, seen from outside */
++static int TpsPlays(void)
 +{
 +    /* Snake is already said to aim while he lies down for the PSG-1, for a
 +       second, although the view is not his yet: the third-person one stays
@@ -2117,17 +2170,39 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..4b012ba685941a04eb194fafaaa95ab6
 +       still set for 12 frames when he leaves that view before its end: it
 +       says nothing of the view due (waiting for it showed the stage's camera
 +       for that time, between the two). */
-+    if (!vita_camera_view || !GM_PlayerControl || !GM_PlayerControl->map || vita_tps_hold ||
-+        GM_PlayerControl != vita_snake_control ||
-+        GM_Camera.first_person != 0 ||
-+        (GM_GameStatus & (STATE_DEMO | STATE_PADDEMO | STATE_PADRELEASE |
-+                          STATE_CUT_IN | STATE_GAME_OVER)) ||
-+        (GM_PlayerStatus & ((vita_tps_lying ? 0 : PLAYER_WATCH) | PLAYER_NORMAL_WATCH |
-+                            PLAYER_NOT_PLAYABLE | PLAYER_GAME_OVER)))
++    return vita_camera_view && GM_PlayerControl && GM_PlayerControl->map && !vita_tps_hold &&
++           GM_PlayerControl == vita_snake_control && GM_Camera.first_person == 0 &&
++           !(GM_GameStatus & (STATE_DEMO | STATE_PADDEMO | STATE_PADRELEASE | STATE_GAME_OVER)) &&
++           !(GM_PlayerStatus & ((vita_tps_lying ? 0 : PLAYER_WATCH) | PLAYER_NORMAL_WATCH |
++                                PLAYER_NOT_PLAYABLE | PLAYER_GAME_OVER));
++}
++
++static int TpsMode(void)
++{
++    if (!TpsPlays())
 +    {
 +        return TPS_OFF;
 +    }
-+    return (GM_PlayerStatus & PLAYER_CAUTION) ? TPS_WALL : TPS_ON;
++    if (GM_PlayerStatus & PLAYER_CAUTION)
++    {
++        return TPS_WALL;
++    }
++    return (GM_GameStatus & STATE_CUT_IN) ? TPS_OFF : TPS_ON; /* a view of the stage's script */
++}
++
++/* Against a wall, while the stick keeps the frame of the third-person view
++   (tps_keeps): where one that gives this direction points in the view shown,
++   the game's own. -1 without one. */
++int Vita_TpsStickSeen(int dir)
++{
++    SVECTOR way;
++
++    if (dir < 0 || !tps_keeps || !TpsPlays())
++    {
++        return -1;
++    }
++    GV_SubVec3(&gUnkCameraStruct2_800B7868.target, &gUnkCameraStruct2_800B7868.position, &way);
++    return (dir - tps_origin + 2048 + GV_VecDir2(&way)) & 0xFFF;
 +}
 +
 +/* Snake has just left the view of his eyes and can be drawn again: the
@@ -2305,8 +2380,9 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..4b012ba685941a04eb194fafaaa95ab6
 +       may start a few frames late: the press brings Snake to the wall over 8
 +       frames (sna_init.c, pVec_800ABBCC), into a corner's zone that hugs the
 +       wall (the cells): the third-person view also stays for those, and the
-+       stage's view only comes against a wall without a corner. */
-+    if (mode == TPS_WALL && tps_active && !(GM_GameStatus & STATE_BEHIND_CAMERA))
++       stage's view only comes against a wall without a corner. One of the
++       stage's script for that wall comes at once. */
++    if (mode == TPS_WALL && tps_active && !(GM_GameStatus & STATE_CAM_CHANGE))
 +    {
 +        int counting = GM_800AB448 > 0 && GM_800AB448 != tps_corner_seen;
 +        if (counting ? tps_corner_wait < TPS_CORNER_WAIT : tps_wall_wait < TPS_WALL_GRACE)
@@ -2357,6 +2433,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..4b012ba685941a04eb194fafaaa95ab6
 +               comes back where it was rather than behind his back, also when
 +               the game's camera took over while he was against it */
 +            tps_resume = mode == TPS_WALL || (GM_PlayerStatus & PLAYER_CAUTION) != 0;
++            tps_keeps = tps_resume;
 +            printf("[camera] third-person view off: %s (game 0x%08x, player 0x%08x)\n",
 +                   tps_resume ? "against a wall" : "the game's camera",
 +                   (unsigned)GM_GameStatus, (unsigned)GM_PlayerStatus);
@@ -2364,14 +2441,15 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..4b012ba685941a04eb194fafaaa95ab6
 +            {
 +                sub_8002ED68(0); /* the pad origin of the stage's camera */
 +            }
-+            else if (!(GM_GameStatus & STATE_BEHIND_CAMERA) || GM_Camera.interp_mode == 0)
++            else if (!(GM_GameStatus & STATE_CUT_IN) &&
++                     (!(GM_GameStatus & STATE_BEHIND_CAMERA) || GM_Camera.interp_mode == 0))
 +            {
 +                TpsBlendFromShown(&tps_blend_out); /* eased into the stage's view */
 +            }
 +            /* else the corner's view, which the game eases in from the
 +               third-person view shown last frame */
 +        }
-+        if (mode == TPS_WALL && tps_blend_out > 0)
++        if (mode == TPS_WALL && tps_blend_out > 0 && !(GM_GameStatus & STATE_CUT_IN))
 +        {
 +            tps_blend_out--;
 +            /* towards the game's view, or where the game's own blend goes
@@ -2390,15 +2468,24 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..4b012ba685941a04eb194fafaaa95ab6
 +        {
 +            tps_blend_out = 0; /* other views come at once, as the game's */
 +        }
-+        if (mode == TPS_WALL && tps_resume)
++        /* Snake stays against the wall while the stick pushes him into it
++           (sna_init.c: dword_800ABBC4). The stage's camera sets its own frame
++           every frame, in which the stick held may point elsewhere: he would
++           leave the wall, the third-person camera would come back with its
++           frame, he would go back to the wall... Its frame is kept until he
++           leaves the wall, as the game's corner view does
++           (GM_CheckBehindCamera keeps the pad origin). Also when the stage's
++           script has a view of its own there (STATE_CUT_IN): halfway along the
++           ledge over the blast furnace, he let go of the wall. Such a view may
++           last a little after he has left it: the stick goes on meaning the
++           same until it is let go. */
++        if (tps_keeps && !(GM_PlayerStatus & PLAYER_CAUTION))
 +        {
-+            /* Snake stays against the wall while the stick pushes him into it
-+               (sna_init.c: dword_800ABBC4). The stage's camera sets its own
-+               frame every frame, in which the stick held may point elsewhere:
-+               he would leave the wall, the third-person camera would come back
-+               with its frame, he would go back to the wall... Its frame is
-+               kept until he leaves the wall, as the game's corner view does
-+               (GM_CheckBehindCamera keeps the pad origin). */
++            Vita_LeftInput(&lx, &ly);
++            tps_keeps = (GM_GameStatus & STATE_CUT_IN) != 0 && (lx != 0 || ly != 0);
++        }
++        if (tps_keeps && TpsPlays())
++        {
 +            GV_OriginPadSystem(tps_origin);
 +        }
 +        return;
@@ -2458,6 +2545,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..4b012ba685941a04eb194fafaaa95ab6
 +            TpsBlendFromShown(&tps_blend_in); /* off the wall: eased back */
 +        }
 +        tps_resume = 0;
++        tps_keeps = 0;
 +        tps_aimed = 0;
 +        tps_easing = 0;
 +        tps_aim_pitch = TPS_AIM_NO_PITCH;
@@ -2601,7 +2689,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..4b012ba685941a04eb194fafaaa95ab6
  static void Act(GV_ACT *work)
  {
      int changed;
-@@ -960,11 +2333,22 @@ static void Act(GV_ACT *work)
+@@ -960,11 +2370,22 @@ static void Act(GV_ACT *work)
              camera_act_helper4_8002F78C();
          }
  
@@ -2624,21 +2712,21 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..4b012ba685941a04eb194fafaaa95ab6
  }
  
  void *NewCameraSystem(void)
-@@ -993,6 +2377,9 @@ void *NewCameraSystem(void)
+@@ -993,6 +2414,9 @@ void *NewCameraSystem(void)
      GM_SnakeCamera.rotate2.vx = 0;
      GM_SnakeCamera.rotate2.vy = 2048;
      GM_SnakeCamera.rotate2.vz = 0;
 +#ifdef __vita__
-+    tps_looks = tps_aimed = tps_easing = vita_tps_lying = 0; /* another stage */
++    tps_looks = tps_aimed = tps_easing = tps_keeps = vita_tps_lying = 0; /* another stage */
 +#endif
  
      return (void *)work;
  }
 diff --git a/source/game/camera.h b/source/game/camera.h
-index 336bf6ff3798585871311cf58e62faae6c62bf83..80c42ba4a6f309830626f477b3e0314a038d9028 100644
+index 336bf6ff3798585871311cf58e62faae6c62bf83..7a0be0186e48d524ce38054bac3e971d0daebafb 100644
 --- a/source/game/camera.h
 +++ b/source/game/camera.h
-@@ -94,4 +94,21 @@ void GM_CameraLimitTrace(int param_1);
+@@ -94,4 +94,22 @@ void GM_CameraLimitTrace(int param_1);
  void GM_ExitBehindCamera(void);
  void GM_CheckBehindCamera(HZD_HDL *pHzdMap, CONTROL *pControl);
  
@@ -2654,6 +2742,7 @@ index 336bf6ff3798585871311cf58e62faae6c62bf83..80c42ba4a6f309830626f477b3e0314a
 +int  Vita_AimSpeed(int axis, const GV_PAD *pad, int speed); /* the same from a pad, the scope's and the camera's */
 +int  Vita_TpsLooks(const CONTROL *control, int min, int max, int *yaw, int *pitch);
 +int  Vita_TpsSeesHim(void);         /* just out of his eyes, that view has him in front of it */
++int  Vita_TpsStickSeen(int dir);    /* against a wall, the stick's direction by the view shown */
 +int  Vita_AimWalking(void);         /* he walks while he aims (chara/snake/sna_init.c) */
 +void Vita_AimStick(unsigned char *x, unsigned char *y); /* vita/src/vita_input.c */
 +void Vita_WalkStick(float *x, float *y);
