@@ -39,7 +39,7 @@ index d67d70aee35ad39190a0b2f6a5a1a77b90d2adc1..b430af87dc595df7210cebc37cc2f42c
                  zone = &control->map->hzd->def->zones[ addr2 ];
                  work->control.mov.vx = zone->x;
 diff --git a/source/chara/snake/sna_init.c b/source/chara/snake/sna_init.c
-index 61985eac1c46f9599a41b74e691665d6e9634b94..a1c7c43a44e258468a05a261e1433eb5d9478f8e 100644
+index 61985eac1c46f9599a41b74e691665d6e9634b94..d1e9f3fe5a2a891c9dbbe2e579b68195ae934344 100644
 --- a/source/chara/snake/sna_init.c
 +++ b/source/chara/snake/sna_init.c
 @@ -25,6 +25,9 @@
@@ -89,7 +89,21 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..a1c7c43a44e258468a05a261e1433eb5
  
      if (GM_PlayerBody == &work->body)
      {
-@@ -8368,7 +8385,7 @@ static inline void InitEmpty(SnaInitWork *work)
+@@ -8362,13 +8379,21 @@ static inline void InitEmpty(SnaInitWork *work)
+     work->field_844 = -1;
+     work->field_91C_weapon_idx = -2;
+ 
++#ifdef __vita__
++    /* set at the end of this function, but what he aims with (the Stinger, the
++       PSG-1, the scope, the camera) reads it as he takes it (sub_8004EB74),
++       here when it is in hand as the area loads: address 8, harmless on the
++       PlayStation only */
++    work->field_9B0_pad_ptr = GV_PadData;
++#endif
++
+     sna_weapon_switching_800511BC(work, 0);
+ 
+     work->field_9A8_current_item = IT_None;
  
      sna_800515BC(work, 0);
  
@@ -98,7 +112,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..a1c7c43a44e258468a05a261e1433eb5
      work->field_A28 = 450;
      work->field_A44 = work->control.mov;
      work->field_A60 = work->control.mov;
-@@ -8514,6 +8531,9 @@ static inline int GetResources(SnaInitWork *work, int name, int where)
+@@ -8514,6 +8539,9 @@ static inline int GetResources(SnaInitWork *work, int name, int where)
      GM_ConfigObjectLight(body, work->light);
  
      GM_PlayerControl = control;
