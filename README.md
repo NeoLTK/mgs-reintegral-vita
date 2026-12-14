@@ -267,9 +267,9 @@ Options → Controls or in the pause menu, SETTINGS → CONTROLS:
   game's own camera stays. The scenery was built for the original cameras:
   expect holes and missing walls.
 - **Twin-stick aim** (off by default; Options → TPS mode): with the
-  third-person camera, the game's first-person views (holding Triangle, the
-  scope, the camera, the Stinger, the PSG1) start where that camera looks
-  rather than where Snake faces. The right stick aims, and the left stick
+  third-person camera, the game's first-person views (the scope, the camera,
+  the Stinger, the PSG1) start where that camera looks rather than where Snake
+  faces. The right stick aims, and the left stick
   moves Snake forwards, backwards and sideways without turning him, which the
   original game does not have: slower than he runs, slower again when
   crouched, at a crawl when he lies down (as he does to fire the PSG1). Walls
@@ -338,7 +338,6 @@ Options → Controls or in the pause menu, SETTINGS → CONTROLS:
 
 - Thin lines in some cutscenes (the elevator ride at the start of the
   heliport).
-- With the French pack, the disc-change screens stay in Japanese.
 
 ## Building from source
 
