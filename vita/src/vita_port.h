@@ -3,7 +3,9 @@
 #define VITA_PORT_H
 
 /* Where everything the port reads and writes lives on the memory card. */
+#ifndef VITA_DATA_DIR
 #define VITA_DATA_DIR "ux0:data/mgs"
+#endif
 
 /* Runs host() as fiber 0 on the calling thread and returns its result once
  * it returns; every PSX thread the game opens is a sibling fiber. */
@@ -85,7 +87,7 @@ void Vita_LiveAreaSyncContinue(void);
  * turning it on, ask first when the automatic save holds progress no other
  * save has (Vita_CardAutoSaveAhead): the question's answers are */
 enum { VITA_AUTOSAVE_KEEP_ON, VITA_AUTOSAVE_TURN_OFF, VITA_AUTOSAVE_CANCEL };
-extern int vita_autosave; /* vita_main.c: the setting */
+extern int vita_autosave; /* vita_settings.c: the setting */
 void Vita_AutosaveSession(void); /* a game started or loaded */
 void Vita_AutosaveFrame(void);   /* every frame out of the pause screen */
 void Vita_AutosaveTurnOff(void); /* off, and written to args.txt */

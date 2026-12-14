@@ -4,37 +4,41 @@
  * on every frame, before the pause screen adds its dimming, so the text is
  * drawn over it.
  *
- * The D-pad or the left stick chooses, Cross or Circle runs an action; the
- * quick load and the title screen, which lose the game in progress, want a
- * second press. The quick save is a memory card save of the game's own,
- * which replaces the save in use, and the quick load loads that one
- * (vita_card.c): a load resumes at the last area entry, as from a Codec save.
+ * The D-pad or the left stick chooses; as in the game's own menus, Circle
+ * runs an action and Cross goes back (so does Triangle). The quick load and
+ * the title screen, which lose the game in progress, want a second press. The
+ * quick save is a memory card save of the game's own, which replaces the save
+ * in use, and the quick load loads that one (vita_card.c): a load resumes at
+ * the last area entry, as from a Codec save.
  *
- * SETTINGS (Right, Cross or Circle) opens the settings that change in game,
- * on two pages. The camera and the controls: the view, the third-person
- * follow, the camera speed and height, the double taps, the touch dead zone
- * and where L2/R2 are. The picture and the save: RE:INTEGRAL's precise
- * geometry (subpixel geometry and perspective-correct textures, set up again
- * at once by vita_texture_correction.c, and where its thin faces are drawn)
- * and the automatic save. Up and Down go round a page, L1 or R1 shows the
- * other one; Left, Right, Cross or Circle change the setting selected,
- * Triangle comes back. They take effect at once and are written to args.txt
- * when the pause ends (vita_menu.c), as the LiveArea's options menu writes
- * them.
+ * SETTINGS (Right or Circle) opens the settings' pages, those of the
+ * LiveArea's options menu (vita_settings.c) but the sound's, always on the
+ * first one: the TPS mode, the controls, with a page for each view, and the
+ * graphics. Right or Circle on a page's row opens it, Left or Cross comes
+ * back to the page above; on a setting Left, Right or Circle change it. Up
+ * and Down go round a page, L and R show the one beside it, and a line under
+ * the rows says what the selected one does. The settings take effect at once,
+ * the internal resolution and the render thread from the game's next start,
+ * and are written to args.txt when the pause ends.
  *
- * While the game reads the second controller port (Psycho Mantis), the first
- * page ends with CONTROLLER PORT, which moves the controls to port 2 and back:
- * the PS1's controller plugged into the other port, which RE:INTEGRAL does
- * with F2 or L3+R3. It is not written to args.txt, and the controls return
- * to port 1 by themselves once the game stops reading port 2.
+ * On the two views' pages each row is an action of the game and its key.
+ * Circle asks for another one, which is the next button pressed or zone
+ * touched (Vita_AskedKey): no other row changes, but the one of the action
+ * that had that key. Select, pressed twice, puts back the page's own keys.
+ *
+ * While the game reads the second controller port (Psycho Mantis), SETTINGS
+ * opens on CONTROLLER PORT, its first row then, which moves the controls to
+ * port 2 and back: the PS1's controller plugged into the other port, which
+ * RE:INTEGRAL does with F2 or L3+R3. It is not written to args.txt, and the
+ * controls return to port 1 by themselves once the game stops reading port 2.
  *
  * Right on the quick save or the quick load (a triangle marks them, as it
  * marks SETTINGS) opens a page listing the game's saves on a card, the one in
  * use marked: on the save page the automatic save's setting, a new save, or a
- * save to save over; on the load page the save to load. Cross or Circle does
- * it, with a second press for what loses something (saving over a save,
- * loading); Square erases a save (a second press too), L1 or R1 shows the
- * other card, Left or Triangle comes back. The automatic save
+ * save to save over; on the load page the save to load. Circle does it, with
+ * a second press for what loses something (saving over a save, loading);
+ * Square erases a save (a second press too), L or R shows the other card,
+ * Left or Cross comes back. The automatic save
  * (vita_autosave.c) is marked AUTO, listed first, and only its own saves
  * write over it.
  *
@@ -44,10 +48,8 @@
  * with the feature on, before turning it on while the game in progress is
  * behind. Out of it, in a box over the game's own menus: the title screen's
  * NEW GAME (onoda/open/open.c), its list's load (menu/datasave.c), which
- * wait for the answer. There the game's keys answer (Circle, Cross
- * cancels), here the pause menu's (Cross or Circle, Triangle cancels). A
- * notice (Vita_Notice) says why the Codec cannot save over the automatic
- * save. Without the disc a disc-change screen asks for, or with an image of
+ * wait for the answer. A notice (Vita_Notice) says why the Codec cannot save
+ * over the automatic save. Without the disc a disc-change screen asks for, or with an image of
  * it that cannot be used, a message says what to copy where: over the
  * original screen, which waits for a drive the Vita cannot open
  * (src/mgs_disc.c), and on the title screen when Continue's save needs Disc
@@ -61,12 +63,12 @@
 #include <string.h>
 #include "mgs_disc.h"
 #include "mgs_texture_correction.h"
+#include "mgs_video.h"
+#include "vita_gpu_thread.h"
 #include "vita_port.h"
+#include "vita_settings.h"
 
-extern int vita_camera_view, vita_camera_follow, vita_camera_speed, vita_camera_height;
-extern int vita_double_tap, vita_touch_deadzone, vita_l2r2_rear;
-int Vita_SaveLiveSettings(void); /* vita_menu.c */
-void Vita_ReturnToTitle(void);   /* game/gamed.c */
+void Vita_ReturnToTitle(void);                   /* game/gamed.c */
 void MENU_Locate(int xpos, int ypos, int flags); /* menu/menuman.c */
 void MENU_Color(int r, int g, int b);
 int MENU_Printf(const char* fmt, ...);
@@ -79,62 +81,19 @@ extern int GM_PlayerStatus;                   /* game/gamed.c */
 #define SE_MENU_SELECT 32
 #define SE_MENU_EXIT 33
 
-typedef struct {
-    const char* label;
-    int* value; /* NULL: an action */
-    int base, count;
-    const char* names[5];
-} Row;
-
 /* the main page: the settings' page, then the actions */
 enum { MAIN_SETTINGS, MAIN_QUICK_SAVE, MAIN_QUICK_LOAD, MAIN_TITLE, MAIN_COUNT };
 static const char* const main_labels[MAIN_COUNT] = {"SETTINGS", "QUICK SAVE", "QUICK LOAD",
                                                     "MAIN MENU"};
 
-/* the settings; the precise geometry as set up (vita_texture_correction.c),
- * the controller's port as it is (see SET_PORT) */
-enum { SET_GEOMETRY = 7, SET_TEXTURES, SET_THIN_FACES, SET_AUTOSAVE, SET_PORT, SET_COUNT };
-static int geometry_on, textures_on, port_two;
-
-static Row settings[SET_COUNT] = {
-    {"VIEW", &vita_camera_view, 0, 3, {"ORIGINAL", "NEAR", "FAR"}},
-    {"FOLLOW", &vita_camera_follow, 1, 5, {"V1 CLASSIC", "V2 NO LIMIT", "V3 RECENTRE", "V4 SMOOTH", "V5 FLUID"}},
-    {"CAMERA SPEED", &vita_camera_speed, 1, 4, {"SLOW", "NORMAL", "FAST", "VERY FAST"}},
-    {"CAMERA HEIGHT", &vita_camera_height, 0, 3, {"HEAD", "SMOOTH", "STEADY"}},
-    {"DOUBLE TAP", &vita_double_tap, 0, 2, {"OFF", "ON"}},
-    {"TOUCH DEAD ZONE", &vita_touch_deadzone, 0, 4, {"OFF", "SMALL", "MEDIUM", "LARGE"}},
-    {"L2 R2", &vita_l2r2_rear, 0, 2, {"FRONT SCREEN", "REAR PAD"}},
-    {"SUBPIXEL GEOMETRY", &geometry_on, 0, 2, {"OFF", "ON"}},
-    {"PERSPECTIVE TEXTURES", &textures_on, 0, 2, {"OFF", "ON"}},
-    {"THIN FACES", &vita_geometry_thin_faces, 0, 4, {"OFF", "SNAKE", "SNAKE + NPC", "ALL"}},
-    {"AUTO SAVE", &vita_autosave, 0, 2, {"OFF", "ON"}},
-    {"CONTROLLER PORT", &port_two, 0, 2, {"1", "2"}},
-};
-
-/* the settings' pages: the camera and the controls, then the picture and the
- * save; the controller's port only while the game reads port 2 */
-#define SET_PAGES 2
-#define SET_PAGE_ROWS 8
-static const int set_page_rows[SET_PAGES][SET_PAGE_ROWS] = {
-    {0, 1, 2, 3, 4, 5, 6, SET_PORT},
-    {SET_GEOMETRY, SET_TEXTURES, SET_THIN_FACES, SET_AUTOSAVE},
-};
-static const int set_page_count[SET_PAGES] = {8, 4};
-static const char* const set_page_titles[SET_PAGES] = {"CAMERA AND CONTROLS", "PICTURE AND SAVE"};
+/* the settings' pages (vita_settings.c) without the sound's, whose settings
+ * are the next start's; the controller's port is this menu's own row, on the
+ * first page while the game reads port 2 */
+#define HIDDEN_PAGES (1u << VITA_PAGE_SOUND)
+#define ROW_PORT (SET_COUNT + VITA_PAGES)
+#define SET_ROWS (VITA_PAGE_ROWS + 1)
 
 static int SecondPortOpen(void) { return (GM_PlayerStatus & PLAYER_SECOND_AVAILABLE) != 0; }
-
-/* the rows a settings' page shows now, as indices into settings; their count */
-static int SettingRows(int which, int* rows) {
-    int n = 0;
-    for (int i = 0; i < set_page_count[which]; ++i) {
-        int row = set_page_rows[which][i];
-        if (row != SET_PORT || SecondPortOpen()) {
-            rows[n++] = row;
-        }
-    }
-    return n;
-}
 
 /* the screen: "PAUSE" is at y 80 and the area's name centred on y 112
  * (menu/jimaku.c), in a 320x224 frame; the font's letters are 6 high */
@@ -147,10 +106,17 @@ static int SettingRows(int which, int* rows) {
 #define STATUS_FRAMES 90
 /* the settings' pages, laid out as the save pages (a title, then rows 9
  * apart): the longest label, PERSPECTIVE TEXTURES (171 pixels), ends 13
- * pixels before the values, the longest of which, FRONT SCREEN (103), ends 7
- * pixels inside the frame */
+ * pixels before the values, the longest of which, V2 NO LIMIT (94), ends 16
+ * pixels inside the frame; under them, what the selected row does */
 #define SET_LABEL_X 26
 #define SET_VALUE_X 210
+#define SET_HELP_Y 203
+/* the two views' pages have more rows: they start higher, in the place of the
+ * area's name (menu/jimaku.c leaves it out meanwhile). Their labels are
+ * shorter, and REAR PAD RIGHT (112) the longest key */
+#define KEYS_TOP 92
+#define KEYS_VALUE_X 190
+int vita_pause_hides_area;
 /* the pages */
 #define PAGE_X 44          /* a save's place */
 #define PAGE_TIME_X 212    /* its play time, or what was done */
@@ -178,10 +144,10 @@ static int SettingRows(int which, int* rows) {
 #define ASK_BOX_H 108
 #define NOTICE_FRAMES 75
 
-/* KEY_OK: Cross or Circle (KEY_CROSS, KEY_CIRCLE) */
+/* KEY_OK: Circle; KEY_BACK: Cross or Triangle */
 enum {
     KEY_UP = 1, KEY_DOWN = 2, KEY_LEFT = 4, KEY_RIGHT = 8, KEY_OK = 16,
-    KEY_SQUARE = 32, KEY_BACK = 64, KEY_CARD = 128, KEY_CROSS = 256, KEY_CIRCLE = 512,
+    KEY_SQUARE = 32, KEY_BACK = 64, KEY_L = 128, KEY_R = 256, KEY_SELECT = 512,
 };
 
 /* the game's pad bits (libgv/libgv.h) */
@@ -198,7 +164,11 @@ static SceUInt64 repeat_at;
 /* the pages: which, the card shown and its saves */
 enum { PAGE_MAIN, PAGE_SAVE, PAGE_LOAD, PAGE_SETTINGS };
 static int page = PAGE_MAIN, card;
-static int setting, set_page; /* the setting selected (in settings), its page */
+static int set_page;            /* the settings' page shown (VITA_PAGE_*) */
+static int set_row[VITA_PAGES]; /* the row selected on each one */
+static int values[SET_COUNT];   /* the settings */
+static int asking = -1;         /* the action waiting for its key, or -1 */
+static int armed_reset;         /* the page's keys put back by a second press */
 static VitaCardSave saves[VITA_CARD_SAVES];
 static int save_count, free_blocks; /* save_count < 0: the card failed */
 static int cursor, scroll;          /* the page's selection, its first row shown */
@@ -216,7 +186,7 @@ static const char *notice_title, *notice_text;
 static int notice_frames;
 
 /* the keys the menu reads: the D-pad or the left stick (the game's margin,
- * libgv/pad.c ANALOG_MARGIN), Cross or Circle, Square, Triangle, L1 or R1 */
+ * libgv/pad.c ANALOG_MARGIN) and the buttons, whatever they do in the game */
 static int Keys(void) {
     SceCtrlData pad;
     int keys = 0;
@@ -233,20 +203,23 @@ static int Keys(void) {
     } else if ((pad.buttons & SCE_CTRL_RIGHT) || pad.lx > 128 + 64) {
         keys |= KEY_RIGHT;
     }
-    if (pad.buttons & SCE_CTRL_CROSS) {
-        keys |= KEY_OK | KEY_CROSS;
-    }
     if (pad.buttons & SCE_CTRL_CIRCLE) {
-        keys |= KEY_OK | KEY_CIRCLE;
+        keys |= KEY_OK;
+    }
+    if (pad.buttons & (SCE_CTRL_CROSS | SCE_CTRL_TRIANGLE)) {
+        keys |= KEY_BACK;
     }
     if (pad.buttons & SCE_CTRL_SQUARE) {
         keys |= KEY_SQUARE;
     }
-    if (pad.buttons & SCE_CTRL_TRIANGLE) {
-        keys |= KEY_BACK;
+    if (pad.buttons & SCE_CTRL_SELECT) {
+        keys |= KEY_SELECT;
     }
-    if (pad.buttons & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_L1 | SCE_CTRL_R1)) {
-        keys |= KEY_CARD;
+    if (pad.buttons & (SCE_CTRL_LTRIGGER | SCE_CTRL_L1)) {
+        keys |= KEY_L;
+    }
+    if (pad.buttons & (SCE_CTRL_RTRIGGER | SCE_CTRL_R1)) {
+        keys |= KEY_R;
     }
     return keys;
 }
@@ -254,8 +227,7 @@ static int Keys(void) {
 /* the game's presses of a frame (GV_PAD press) as the menu's keys */
 static int GameKeys(unsigned int press) {
     return (press & PAD_UP ? KEY_UP : 0) | (press & PAD_DOWN ? KEY_DOWN : 0) |
-           (press & PAD_CIRCLE ? KEY_OK | KEY_CIRCLE : 0) |
-           (press & PAD_CROSS ? KEY_OK | KEY_CROSS : 0) | (press & PAD_TRIANGLE ? KEY_BACK : 0);
+           (press & PAD_CIRCLE ? KEY_OK : 0) | (press & (PAD_CROSS | PAD_TRIANGLE) ? KEY_BACK : 0);
 }
 
 static void Status(int row, const char* text) {
@@ -294,7 +266,7 @@ static int CharWidth(char c) {
         return 5;
     }
     if (c == '.' || c == ':' || c == '!') {
-        return 2;
+        return 4;
     }
     return 9;
 }
@@ -433,17 +405,15 @@ static void AskDone(int answer) {
 }
 
 static void AskInput(int pressed) {
-    int ok = ask_in_pause ? KEY_OK : KEY_CIRCLE;
-    int cancel = ask_in_pause ? KEY_BACK : KEY_CROSS | KEY_BACK;
     if (pressed & (KEY_UP | KEY_DOWN)) {
         ask_choice = (ask_choice + (pressed & KEY_UP ? 2 : 1)) % 3;
         if (!ask_in_pause) {
             GM_SeSet2(0, 63, SE_MENU_CURSOR);
         }
     }
-    if (pressed & ok) {
+    if (pressed & KEY_OK) {
         AskDone(ask_choice);
-    } else if (pressed & cancel) {
+    } else if (pressed & KEY_BACK) {
         AskDone(VITA_AUTOSAVE_CANCEL);
     }
 }
@@ -479,7 +449,7 @@ static void DrawAsk(void) {
             MENU_Triangle(ASK_X, y, ASK_X, y + 6, ASK_X + 4, y + 3, 230, 230, 230);
         }
     }
-    Print(ASK_X, top + 86, 110, 110, 110, ask_in_pause ? "TRIANGLE CANCEL" : "* CANCEL");
+    Print(ASK_X, top + 86, 110, 110, 110, "* CANCEL");
     if (!ask_in_pause) {
         Box(ASK_BOX_X, top - 10, ASK_BOX_W, ASK_BOX_H);
     }
@@ -497,7 +467,7 @@ static void DrawNotice(void) {
 /* ===== the pause menu's questions ===== */
 
 static void TurnAutosave(int on) {
-    vita_autosave = on;
+    vita_autosave = values[SET_AUTOSAVE] = on;
     changed = 1;
 }
 
@@ -594,7 +564,7 @@ static void OpenPage(int which) {
     LoadList(1);
 }
 
-/* Cross or Circle (erase 0), Square (erase 1) on the selected entry */
+/* Circle (erase 0), Square (erase 1) on the selected entry */
 static void PageAction(int erase) {
     int index = SaveOf(cursor), result;
     if (cursor >= Entries() || (erase && index < 0)) {
@@ -650,7 +620,7 @@ static void PageInput(int pressed) {
         status = NULL;
         return;
     }
-    if (pressed & KEY_CARD) {
+    if (pressed & (KEY_L | KEY_R)) {
         card ^= 1;
         scroll = 0;
         armed_entry = -1;
@@ -732,56 +702,138 @@ static void DrawPage(void) {
         int y = PAGE_LIST_Y + (PAGE_ROWS - 1) * LINE;
         MENU_Triangle(MARK_X, y + 1, MARK_X + 6, y + 1, MARK_X + 3, y + 5, 130, 130, 130);
     }
-    Print(PAGE_X, HINT_Y, 110, 110, 110, "SQUARE ERASE  L1 R1 CARD  LEFT BACK");
+    Print(PAGE_X, HINT_Y, 110, 110, 110, "SQUARE ERASE  L R CARD  * BACK");
 }
 
-/* ===== the settings' page ===== */
+/* ===== the settings' pages ===== */
 
-/* the controls to the other port (see SET_PORT) */
+/* what each row does, in at most 280 pixels of the game's font */
+static const char* const row_help[ROW_PORT + 1] = {
+    [SET_VIEW] = "GAME CAMERAS OR ONE BEHIND SNAKE",
+    [SET_FOLLOW] = "HOW THE CAMERA COMES BEHIND SNAKE",
+    [SET_HEIGHT] = "WHAT THE CAMERA HEIGHT FOLLOWS",
+    [SET_DOUBLE_TAP] = "TWO TAPS ON THE SCREEN: NEXT VIEW",
+    [SET_TPS_SPEED] = "THE RIGHT STICK TURNING THE CAMERA",
+    [SET_DEAD_ZONE] = "SCREEN EDGES THAT IGNORE TOUCHES",
+    [SET_FAST_CODEC] = "TRIANGLE HELD RUNS THROUGH A CALL",
+    [SET_ASPECT] = "16:9 SHOWS MORE ON BOTH SIDES",
+    [SET_SCALE] = "FROM THE NEXT START OF THE GAME",
+    [SET_GEOMETRY] = "STEADY MODELS - NO PS1 JITTER",
+    [SET_TEXTURES] = "TEXTURES THAT DO NOT BEND",
+    [SET_THIN_FACES] = "NO HAIRLINES AT THE MODELS JOINTS",
+    [SET_GPU_THREAD] = "FROM THE NEXT START OF THE GAME",
+    [SET_AUTOSAVE] = "A SAVE AT EACH NEW AREA",
+    [VITA_ROW_PAGE(VITA_PAGE_TPS_MODE)] = "A CAMERA BEHIND SNAKE",
+    [VITA_ROW_PAGE(VITA_PAGE_CONTROLS)] = "THE KEY OF EACH ACTION",
+    [VITA_ROW_PAGE(VITA_PAGE_GRAPHICS)] = "PICTURE FORMAT AND PRECISION",
+    [VITA_ROW_PAGE(VITA_PAGE_TPS)] = "WHILE SNAKE IS SEEN FROM OUTSIDE",
+    [VITA_ROW_PAGE(VITA_PAGE_FPS)] = "WHILE LOOKING THROUGH HIS EYES",
+    [ROW_PORT] = "PORT 2: THE OTHER CONTROLLER PORT",
+};
+
+/* the actions */
+static const char* const action_help[VITA_ACTIONS] = {
+    [VITA_FIRE] = "FIRES - GRABS AN ENEMY BARE-HANDED",
+    [VITA_PUNCH] = "PUNCHES - KNOCKS ON WALLS - CLIMBS",
+    [VITA_CROUCH] = "CROUCHES - CRAWLS ON THE MOVE",
+    [VITA_FIRST_PERSON] = "THROUGH HIS EYES WHILE HELD",
+    [VITA_QUICK_ITEM] = "THE ITEM PUT AWAY OR TAKEN BACK",
+    [VITA_QUICK_WEAPON] = "THE WEAPON PUT AWAY OR TAKEN BACK",
+    [VITA_ITEM_WINDOW] = "THE ITEMS TO CHOOSE FROM WHILE HELD",
+    [VITA_WEAPON_WINDOW] = "THE WEAPONS TO CHOOSE FROM",
+    [VITA_CODEC] = "CALLS - SAVES THE GAME"};
+
+static void RowHelp(int row, char* text, size_t size) {
+    const char* needs = row < SET_COUNT ? Vita_SettingNeeds(values, row) : NULL;
+    if (asking >= 0) {
+        snprintf(text, size, "PRESS A BUTTON OR TAP A SCREEN SIDE");
+    } else if (needs) {
+        snprintf(text, size, "NEEDS %s", needs);
+    } else if (Vita_IsKeySetting(row)) {
+        int fps = row >= SET_FPS_KEYS, holder = Vita_KeyHolder(values, row);
+        if (holder < 0) {
+            snprintf(text, size, "%s", action_help[(row - SET_TPS_KEYS) % VITA_ACTIONS]);
+        } else if (fps && holder < SET_FPS_KEYS) {
+            snprintf(text, size, "NO KEY - AS IN THE TPS VIEW");
+        } else {
+            snprintf(text, size, "%s TAKEN BY %s", vita_settings[holder].names[values[holder]],
+                     vita_settings[holder].label);
+        }
+    } else {
+        snprintf(text, size, "%s", row_help[row] ? row_help[row] : "");
+    }
+}
+
+/* the two views' pages */
+static int KeysPage(void) {
+    return set_page == VITA_PAGE_TPS || set_page == VITA_PAGE_FPS;
+}
+
+/* the rows of the page shown; their count */
+static int SettingRows(int* rows) {
+    int n = 0;
+    if (set_page == VITA_PAGE_ROOT && SecondPortOpen()) {
+        rows[n++] = ROW_PORT;
+    }
+    return n + Vita_PageRows(set_page, HIDDEN_PAGES, rows + n);
+}
+
+/* the line of the page's selected row, its first one if that row is not
+ * there (none was selected yet, or the controller's port, once the game stops
+ * reading port 2) */
+static int SettingAt(const int* rows, int n) {
+    for (int i = 0; i < n; ++i) {
+        if (rows[i] == set_row[set_page]) {
+            return i;
+        }
+    }
+    set_row[set_page] = rows[0];
+    return 0;
+}
+
+static void ShowSettings(int which) {
+    set_page = which;
+    status = NULL;
+}
+
+/* from the first page, each with its first row selected */
+static void OpenSettings(void) {
+    Vita_SettingsLive(values);
+    page = PAGE_SETTINGS;
+    for (int i = 0; i < VITA_PAGES; ++i) {
+        set_row[i] = -1;
+    }
+    ShowSettings(VITA_PAGE_ROOT);
+}
+
+/* the controls to the other port */
 static void SwitchPort(void) {
     int port = !Psyz_PadsHostPort(0);
     Psyz_PadsSetHostPortSwap(port);
     printf("[pause] controller on port %d\n", port + 1);
 }
 
-/* the selected setting on the page shown, or the page's last row if it is
- * not there any more (the controller's port, once the game stops reading
- * port 2) */
-static int SettingAt(const int* rows, int n) {
-    int at = 0;
-    while (at < n && rows[at] != setting) {
-        ++at;
+/* what has to be set up again for a setting just changed; 0 when refused */
+static int SetUpAgain(int which) {
+    if (which == SET_GEOMETRY || which == SET_TEXTURES) {
+        /* refused when the corrected textures' programs cannot be loaded */
+        return MgsTextureCorrectionConfigure(values[SET_TEXTURES], values[SET_GEOMETRY], 0);
     }
-    if (at == n) {
-        at = n - 1;
-        setting = rows[at];
+    if (which == SET_ASPECT) {
+        Vita_GpuThreadDrain(); /* the frames on their way were drawn for the other format */
+        return MgsVideoSetProjection(960, values[SET_ASPECT] ? 544 : 720, values[SET_ASPECT]);
     }
-    return at;
+    return 1;
 }
 
-static void OpenSettings(void) {
-    int rows[SET_PAGE_ROWS];
-    Vita_GeometryGet(&textures_on, &geometry_on); /* as the game set it up */
-    page = PAGE_SETTINGS;
-    status = NULL;
-    /* the page of the setting selected last */
-    set_page = 0;
-    for (int p = 0; p < SET_PAGES; ++p) {
-        for (int i = 0, n = SettingRows(p, rows); i < n; ++i) {
-            set_page = rows[i] == setting ? p : set_page;
-        }
-    }
-}
-
-/* Left -1, Right, Cross or Circle +1 on the selected setting */
-static void ChangeSetting(int step) {
-    Row* r = &settings[setting];
-    int old = *r->value, index = old - r->base;
-    if (setting == SET_PORT) {
+/* Left -1, Right or Circle +1 on the selected setting */
+static void ChangeSetting(int which, int step) {
+    int old[SET_COUNT];
+    if (which == ROW_PORT) {
         SwitchPort(); /* not a setting of args.txt */
         return;
     }
-    if (setting == SET_AUTOSAVE) {
+    if (which == SET_AUTOSAVE) {
         /* as on the save page: turning it on may ask first */
         if (vita_autosave) {
             TurnAutosave(0);
@@ -790,65 +842,156 @@ static void ChangeSetting(int step) {
         }
         return;
     }
-    index = ((index + step) % r->count + r->count) % r->count;
-    *r->value = index + r->base;
-    if (setting == SET_GEOMETRY || setting == SET_TEXTURES) {
-        /* set up again at once; refused (the corrected textures' programs
-         * could not be loaded): as it was */
-        if (!MgsTextureCorrectionConfigure(textures_on, geometry_on, 0)) {
-            *r->value = old;
-            Status(setting, "UNAVAILABLE");
-            return;
-        }
+    memcpy(old, values, sizeof(old));
+    Vita_SettingStep(values, which, step);
+    if (!SetUpAgain(which)) {
+        memcpy(values, old, sizeof(values));
+        Status(which, "UNAVAILABLE");
+        return;
     }
+    Vita_SettingsGive(values);
     changed = 1;
 }
 
-static void SettingsInput(int pressed) {
-    int rows[SET_PAGE_ROWS], n = SettingRows(set_page, rows), at = SettingAt(rows, n);
-    if (pressed & KEY_BACK) {
-        selected = MAIN_SETTINGS;
-        page = PAGE_MAIN;
-        status = NULL;
+/* the key that the selected action waits for */
+static void KeyInput(void) {
+    int key = Vita_AskedKey();
+    if (key < 0) {
         return;
     }
-    if (pressed & KEY_CARD) {
-        /* L1 or R1: the other page, on the same line or its last */
-        set_page = (set_page + 1) % SET_PAGES;
-        n = SettingRows(set_page, rows);
-        setting = rows[at < n ? at : n - 1];
+    if (key < VITA_KEYS) {
+        Vita_ChooseKey(values, asking, key);
+        Vita_SettingsGive(values);
+        changed = 1;
+    }
+    asking = -1;
+    /* what answered is not a key of the menu, until it is pressed again */
+    held = ~0;
+    repeat_at = ~(SceUInt64)0;
+}
+
+static void SettingsInput(int pressed) {
+    int rows[SET_ROWS], n = SettingRows(rows), at = SettingAt(rows, n), row = rows[at];
+    int opens = row >= SET_COUNT && row != ROW_PORT;
+    if (asking >= 0) {
+        KeyInput();
+        return;
+    }
+    if ((pressed & KEY_SELECT) && KeysPage()) {
+        if (!armed_reset) {
+            armed_reset = 1;
+            Status(-1, "PRESS AGAIN");
+        } else {
+            armed_reset = 0;
+            Vita_SettingsDefaults(values, set_page);
+            Vita_SettingsGive(values);
+            changed = 1;
+            Status(-1, "DONE");
+        }
+        return;
+    }
+    if (pressed && armed_reset) {
+        armed_reset = 0;
         status = NULL;
+    }
+    if ((pressed & KEY_BACK) || (opens && (pressed & KEY_LEFT))) {
+        int parent = vita_pages[set_page].parent;
+        if (parent < 0) {
+            selected = MAIN_SETTINGS;
+            page = PAGE_MAIN;
+            status = NULL;
+        } else {
+            set_row[parent] = VITA_ROW_PAGE(set_page);
+            ShowSettings(parent);
+        }
+        return;
+    }
+    if (pressed & (KEY_L | KEY_R)) {
+        int beside = Vita_PageBeside(set_page, HIDDEN_PAGES, pressed & KEY_L ? -1 : 1);
+        if (vita_pages[beside].parent == VITA_PAGE_CONTROLS) {
+            set_row[beside] = vita_pages[beside].rows[at]; /* the same action in the other view */
+        }
+        ShowSettings(beside);
         return;
     }
     if (pressed & (KEY_UP | KEY_DOWN)) {
-        setting = rows[(at + (pressed & KEY_UP ? n - 1 : 1)) % n];
+        set_row[set_page] = rows[(at + (pressed & KEY_UP ? n - 1 : 1)) % n];
+        return;
     }
-    if (pressed & KEY_LEFT) {
-        ChangeSetting(-1);
+    if (Vita_IsKeySetting(row)) {
+        if (pressed & KEY_OK) {
+            asking = row;
+            status = NULL;
+            Vita_AskKey();
+        }
+    } else if (opens && (pressed & (KEY_RIGHT | KEY_OK))) {
+        ShowSettings(row - SET_COUNT);
+    } else if (pressed & KEY_LEFT) {
+        ChangeSetting(row, -1);
     } else if (pressed & (KEY_RIGHT | KEY_OK)) {
-        ChangeSetting(1);
+        ChangeSetting(row, 1);
+    }
+}
+
+/* an action's key: green, grey for the one of the TPS view on the other's
+ * page, amber for none */
+static void DrawKey(int row, int y, int on) {
+    int key = Vita_SettingKey(values, row);
+    if (row == asking) {
+        Print(KEYS_VALUE_X, y, 250, 210, 130, "PRESS A KEY");
+    } else if (key == VITA_KEY_NONE) {
+        Print(KEYS_VALUE_X, y, on ? 250 : 170, on ? 200 : 130, on ? 110 : 65, "NONE");
+    } else if (row >= SET_FPS_KEYS && values[row] == VITA_KEY_USUAL) {
+        int ink = on ? 190 : 105;
+        Print(KEYS_VALUE_X, y, ink, ink, ink, vita_settings[row].names[key]);
+    } else {
+        Print(KEYS_VALUE_X, y, on ? 130 : 80, on ? 230 : 150, on ? 170 : 110,
+              vita_settings[row].names[key]);
     }
 }
 
 static void DrawSettings(void) {
-    int rows[SET_PAGE_ROWS], n = SettingRows(set_page, rows);
-    char text[16];
-    port_two = Psyz_PadsHostPort(0);
-    SettingAt(rows, n);
-    Print(SET_LABEL_X, TOP, 200, 200, 200, set_page_titles[set_page]);
-    snprintf(text, sizeof(text), "PAGE %d OF %d", set_page + 1, SET_PAGES);
-    Print(SET_VALUE_X, TOP, 100, 160, 130, text);
-    for (int i = 0; i < n; ++i) {
-        const Row* r = &settings[rows[i]];
-        int y = PAGE_LIST_Y + i * LINE, on = rows[i] == setting, index = *r->value - r->base;
-        const char* value = index >= 0 && index < r->count ? r->names[index] : "?";
-        if (status && status_row == rows[i]) {
-            value = status;
-        }
-        Print(SET_LABEL_X, y, on ? 220 : 130, on ? 220 : 130, on ? 220 : 130, r->label);
-        Print(SET_VALUE_X, y, on ? 130 : 80, on ? 230 : 150, on ? 170 : 110, value);
+    int rows[SET_ROWS], n = SettingRows(rows), at = SettingAt(rows, n);
+    int top = KeysPage() ? KEYS_TOP : TOP, value_x = KeysPage() ? KEYS_VALUE_X : SET_VALUE_X;
+    char text[64];
+    vita_pause_hides_area = KeysPage();
+    Print(SET_LABEL_X, top, 200, 200, 200, vita_pages[set_page].title);
+    if (status && status_row < 0) {
+        Print(value_x, top, 240, 120, 100, status);
+    } else if (set_page == VITA_PAGE_FPS) {
+        Print(value_x, top, 105, 105, 105, "GREY: AS TPS");
     }
-    Print(SET_LABEL_X, HINT_Y, 110, 110, 110, "L1 R1 PAGE  TRIANGLE BACK");
+    for (int i = 0; i < n; ++i) {
+        int row = rows[i], y = top + (PAGE_LIST_Y - TOP) + i * LINE, on = i == at;
+        /* darker: without effect for now */
+        int idle = row < SET_COUNT && Vita_SettingNeeds(values, row) != NULL;
+        int ink = on ? (idle ? 150 : 220) : idle ? 85 : 130;
+        const char* value = status && status_row == row ? status
+                            : row == ROW_PORT           ? (Psyz_PadsHostPort(0) ? "2" : "1")
+                            : Vita_IsKeySetting(row)    ? ""
+                            : row < SET_COUNT           ? vita_settings[row].names[values[row]]
+                                                        : NULL;
+        Print(SET_LABEL_X, y, ink, ink, ink,
+              row == ROW_PORT   ? "CONTROLLER PORT"
+              : row < SET_COUNT ? vita_settings[row].label
+                                : vita_pages[row - SET_COUNT].label);
+        if (Vita_IsKeySetting(row)) {
+            DrawKey(row, y, on);
+        } else if (value) {
+            Print(value_x, y, on ? (idle ? 90 : 130) : idle ? 50 : 80,
+                  on ? (idle ? 155 : 230) : idle ? 95 : 150, on ? (idle ? 115 : 170) : idle ? 70 : 110,
+                  value);
+        } else {
+            MENU_Triangle(value_x, y, value_x, y + 6, value_x + 4, y + 3, ink, ink, ink);
+        }
+    }
+    RowHelp(rows[at], text, sizeof(text));
+    Print(SET_LABEL_X, SET_HELP_Y, 150, 150, 150, text);
+    Print(SET_LABEL_X, HINT_Y, 110, 110, 110,
+          asking >= 0                       ? "REAR PAD: TWO TAPS  D-PAD CANCEL"
+          : KeysPage()                      ? "L R NEXT PAGE  SELECT RESET  * BACK"
+          : vita_pages[set_page].parent < 0 ? "* BACK"
+                                            : "L R NEXT PAGE  * BACK");
 }
 
 /* ===== the main page ===== */
@@ -911,8 +1054,9 @@ void Vita_PauseFrame(int paused, unsigned int game_press) {
      * opens counts once released and pressed again */
     int keys = Keys(), pressed = keys & ~held;
     held = keys;
+    vita_pause_hides_area = 0;
     if (Psyz_PadsHostPort(0) && !SecondPortOpen()) {
-        /* the game no longer reads port 2 (see SET_PORT) */
+        /* the game no longer reads port 2 (see ROW_PORT) */
         Psyz_PadsSetHostPortSwap(0);
         printf("[pause] controller back on port 1\n");
     }
@@ -934,6 +1078,8 @@ void Vita_PauseFrame(int paused, unsigned int game_press) {
         }
         was_paused = changed = 0;
         page = PAGE_MAIN;
+        asking = -1;
+        armed_reset = 0;
         if (prompt != PROMPT_NONE) {
             prompt = PROMPT_NONE; /* the pause screen closed under its question */
             Vita_AskClose();
@@ -979,6 +1125,10 @@ void Vita_PauseFrame(int paused, unsigned int game_press) {
         if (pressed & (KEY_UP | KEY_DOWN)) {
             selected = (selected + (pressed & KEY_UP ? MAIN_COUNT - 1 : 1)) % MAIN_COUNT;
             armed = -1;
+        }
+        if ((pressed & KEY_BACK) && armed >= 0) {
+            armed = -1; /* no second press */
+            status = NULL;
         }
         if ((pressed & KEY_RIGHT) && selected == MAIN_SETTINGS) {
             OpenSettings();

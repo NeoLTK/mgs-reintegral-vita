@@ -27,11 +27,11 @@
 #include <stdio.h>
 #include <string.h>
 #include "vita_port.h"
+#include "vita_settings.h"
 
 int Vita_GameSaveReady(void); /* game/gamed.c */
 void Vita_ShowLabel(const char* text, int frames); /* game/camera.c */
 char* GM_GetArea(int flag);                         /* game/area.c */
-int Vita_SaveLiveSettings(void);                    /* vita_menu.c */
 
 #define LABEL_FRAMES 90  /* game frames (30 a second): 3 s */
 #define RETRY_FRAMES 150 /* how long a save waits for the area's snapshot */

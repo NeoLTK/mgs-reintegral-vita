@@ -116,7 +116,7 @@ target_include_directories(psyz PRIVATE
 target_compile_definitions(psyz PUBLIC __psyz)
 target_compile_definitions(psyz PRIVATE
     PSYZ_POLL_IRQ_ONLY          # RE:INTEGRAL services interrupts on its thread
-    PSYZ_PLATFORM_PAD_HOOK      # vita_input.c: rear touch for L2/R2
+    PSYZ_PLATFORM_PAD_HOOK      # vita_input.c: the touch zones, the keys of the actions
     PSYZ_CUSTOM_PRESENTATION    # --widescreen: 16:9 presentation of the 4:3 buffer
     "PSYZ_TITLE=\"RE:INTEGRAL\"")
 target_compile_options(psyz PRIVATE
@@ -198,6 +198,7 @@ list(TRANSFORM RE_HOST_SOURCES PREPEND ${RE}/src/)
 add_executable(mgs_vita ${RE_HOST_SOURCES}
     ${VITA_SRC}/vita_main.c
     ${VITA_SRC}/vita_texture_correction.c  # RE:INTEGRAL projected geometry (see the file)
+    ${VITA_SRC}/vita_settings.c           # the settings: names, values, pages, args.txt
     ${VITA_SRC}/vita_menu.c               # options menu before the game (LiveArea)
     ${VITA_SRC}/vita_pause.c              # settings and quick save in the pause screen
     ${VITA_SRC}/vita_card.c               # the memory card side of the quick save, Continue
@@ -222,7 +223,8 @@ target_compile_options(mgs_vita PRIVATE
 set_source_files_properties(${RE}/src/main.c
     PROPERTIES COMPILE_DEFINITIONS "main=reintegral_main")
 set_source_files_properties(
-    ${VITA_SRC}/vita_main.c ${VITA_SRC}/vita_menu.c ${VITA_SRC}/vita_pause.c ${VITA_SRC}/vita_card.c
+    ${VITA_SRC}/vita_main.c ${VITA_SRC}/vita_settings.c ${VITA_SRC}/vita_menu.c
+    ${VITA_SRC}/vita_pause.c ${VITA_SRC}/vita_card.c
     ${VITA_SRC}/vita_livearea.c ${VITA_SRC}/vita_autosave.c
     ${VITA_SRC}/vita_threads.c
     ${VITA_SRC}/vita_crash.c ${VITA_SRC}/vita_log.c ${VITA_SRC}/vita_selftest.c

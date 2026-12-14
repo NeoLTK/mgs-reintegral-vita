@@ -29,6 +29,7 @@
 #include <unistd.h>
 #include "vita_gpu_thread.h"
 #include "vita_port.h"
+#include "vita_settings.h"
 #include "vita_shader.h"
 
 /* newlib's heap. SDL's GXM renderer allocates its own memory blocks. */
@@ -90,7 +91,7 @@ FILE* __wrap_fopen(const char* path, const char* mode) {
 
 /* --vita-* options belong to this port: RE:INTEGRAL's parser rejects
  * unknown options, so they are kept apart from its command line */
-#define MAX_VITA_FLAGS 32
+#define MAX_VITA_FLAGS 64
 static const char* vita_flags[MAX_VITA_FLAGS];
 static int vita_flag_count;
 
@@ -226,6 +227,12 @@ static void BuildArguments(int continuing) {
     if (continuing || HasArg("--vita-test-continue")) {
         AddContinue();
     }
+    /* the picture of a game without args.txt, as the menus' default values
+     * (vita_settings.c) make it: 4:3, drawn at the output's resolution */
+    if (!HasArg("--resolution") && !HasArg("--widescreen")) {
+        AddArg("--resolution");
+        AddArg("960x720");
+    }
     host_argv[host_argc] = NULL;
 }
 
@@ -302,19 +309,9 @@ static void PlaceThreads(void) {
                r >= 0 ? "yes" : "refused, stays on the third core");
     }
 }
-/* the view (game/camera.c): 0 the game's own cameras, 1 third person (the
- * near distance), 2 third person, farther (--vita-camera-view=N; the earlier
- * --vita-camera-tps is 1). Double taps on the front screen (vita_input.c) or
- * the pause menu (vita_pause.c) change it while playing. */
-int vita_camera_view;
-int vita_double_tap = 1;   /* the double taps (--vita-no-double-tap: off) */
-int vita_camera_speed = 2; /* --vita-camera-speed=1..4 */
-int vita_camera_follow = 1; /* --vita-camera-follow=1..5: classic, no limit, recentre, smooth, fluid */
-int vita_camera_height;     /* --vita-camera-height=0..2: the head, smooth, steady (game/camera.c) */
-int vita_autosave;          /* --vita-autosave: a save at each area entered (vita_autosave.c) */
+
 int vita_stealth;           /* --vita-stealth: the stealth camouflage, for tests (game/gamed.c) */
 int vita_test_stealth_only; /* --vita-test-stealth-only: and no other item */
-int vita_touch_deadzone = 1; /* --vita-touch-deadzone=0..3: the screen's edges ignored for L2/R2 */
 
 /* the value of a --vita-name=value option, or NULL */
 static const char* VitaArgValue(const char* prefix) {
@@ -329,6 +326,7 @@ static const char* VitaArgValue(const char* prefix) {
 
 static int HostMain(void) {
     int code;
+    Vita_SettingsStart(); /* args.txt's, which the menus write */
     if (HasArg("--vita-gpu-timing") && &vita_gxm_gpu_timing) {
         vita_gxm_gpu_timing = 1;
     }
@@ -338,13 +336,10 @@ static int HostMain(void) {
     if (HasArg("--vita-fb-pow2") && &vita_gxm_fb_tight) {
         vita_gxm_fb_tight = 0; /* fb rows padded to a power of two */
     }
-    /* internal scale whatever the output size (RE:INTEGRAL derives it from
-     * --resolution: 960x544 gives 3) */
-    if (HasArg("--vita-scale2") && &vita_gxm_scale_override) {
-        vita_gxm_scale_override = 2;
-    }
-    if (HasArg("--vita-scale3") && &vita_gxm_scale_override) {
-        vita_gxm_scale_override = 3;
+    /* the internal scale, 3 or 2, whatever the output size (RE:INTEGRAL
+     * derives it from --resolution) */
+    if (&vita_gxm_scale_override) {
+        vita_gxm_scale_override = 3 - Vita_SettingValue(SET_SCALE);
     }
     if (HasArg("--vita-vram-lpddr") && &vita_gxm_vram_cdram) {
         vita_gxm_vram_cdram = 0;
@@ -410,82 +405,22 @@ static int HostMain(void) {
             closedir(dir);
         }
     }
-    /* the SPU's reverb and final mix on the second core, unless
-     * --vita-audio-sync */
-    if (HasArg("--vita-audio-sync")) {
+    /* the SPU's reverb and final mix on the second core, unless the setting
+     * says otherwise */
+    if (Vita_SettingValue(SET_MIXER)) {
         extern int vita_audio_threaded;
         vita_audio_threaded = 0;
     }
     /* 46 ms of sound queued instead of 81 (vita_audio.c) */
-    if (HasArg("--vita-audio-short")) {
+    if (Vita_SettingValue(SET_LATENCY)) {
         extern int vita_audio_queue_frames;
         vita_audio_queue_frames = 2048;
-    }
-    /* L2/R2 on the rear panel instead of the front screen (vita_input.c) */
-    if (HasArg("--vita-l2r2-rear")) {
-        extern int vita_l2r2_rear;
-        vita_l2r2_rear = 1;
-    }
-    /* experimental: a camera behind Snake (game/camera.c VitaTpsCamera) */
-    if (HasArg("--vita-camera-tps")) {
-        vita_camera_view = 1;
-    }
-    {
-        const char* view = VitaArgValue("--vita-camera-view=");
-        if (view && view[0] >= '0' && view[0] <= '2' && !view[1]) {
-            vita_camera_view = view[0] - '0';
-        }
-    }
-    if (HasArg("--vita-no-double-tap")) {
-        vita_double_tap = 0;
-    }
-    {
-        const char* speed = VitaArgValue("--vita-camera-speed=");
-        if (speed && speed[0] >= '1' && speed[0] <= '4' && !speed[1]) {
-            vita_camera_speed = speed[0] - '0';
-        }
     }
     if (HasArg("--vita-stealth")) {
         vita_stealth = 1;
     }
-    {
-        /* --geometry-precision: the faces that collapse to a line in whole
-         * pixels, 0 culled, 1 drawn on Snake, 2 on Snake and the other
-         * characters (the default), 3 everywhere as RE:INTEGRAL does
-         * (vita_texture_correction.c); the bare flag of earlier versions
-         * is 3 */
-        const char* thin = VitaArgValue("--vita-geometry-thin-faces=");
-        if (thin && thin[0] >= '0' && thin[0] <= '3' && !thin[1]) {
-            vita_geometry_thin_faces = thin[0] - '0';
-        } else if (HasArg("--vita-geometry-thin-faces")) {
-            vita_geometry_thin_faces = 3;
-        }
-    }
     if (HasArg("--vita-test-stealth-only")) {
         vita_test_stealth_only = 1;
-    }
-    {
-        const char* deadzone = VitaArgValue("--vita-touch-deadzone=");
-        if (deadzone && deadzone[0] >= '0' && deadzone[0] <= '3' && !deadzone[1]) {
-            vita_touch_deadzone = deadzone[0] - '0';
-        }
-    }
-    {
-        /* the pause menu changes it in game (vita_pause.c);
-           --vita-camera-follow-manual was the classic one */
-        const char* follow = VitaArgValue("--vita-camera-follow=");
-        if (follow && follow[0] >= '1' && follow[0] <= '5' && !follow[1]) {
-            vita_camera_follow = follow[0] - '0';
-        }
-    }
-    {
-        const char* height = VitaArgValue("--vita-camera-height=");
-        if (height && height[0] >= '0' && height[0] <= '2' && !height[1]) {
-            vita_camera_height = height[0] - '0';
-        }
-    }
-    if (HasArg("--vita-autosave")) {
-        vita_autosave = 1;
     }
     /* test hook: skip the first Codec line in its voice-request window
      * (menu/radio.c VitaTestCodecSkip) */
@@ -498,8 +433,8 @@ static int HostMain(void) {
         extern int vita_test_gpu_delay;
         vita_test_gpu_delay = 1;
     }
-    /* the PS1 GPU queue on the third core, unless --vita-no-gpu-thread */
-    if (!HasArg("--vita-no-gpu-thread")) {
+    /* the PS1 GPU queue on the third core, unless the setting says otherwise */
+    if (!Vita_SettingValue(SET_GPU_THREAD)) {
         Vita_GpuThreadInstall();
     }
     code = reintegral_main(host_argc, host_argv);

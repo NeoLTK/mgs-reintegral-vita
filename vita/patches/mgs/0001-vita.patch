@@ -188,8 +188,72 @@ index c6f0101088ce4736e205292a0b12e44e13cc816d..7d4110d31906d92465e815a4ef386c5e
      GM_PlayerPosition = work->control.mov;
      GM_PlayerBody = body;
  
+diff --git a/source/equip/jpegcam.c b/source/equip/jpegcam.c
+index febf77fc0dd11f1f5aeda447d57e4d0ccd201c9e..71504b52f6026d970c6d9252cfbc56068b9c1e0d 100644
+--- a/source/equip/jpegcam.c
++++ b/source/equip/jpegcam.c
+@@ -891,7 +891,8 @@ static void JpegcamTakePhoto(Work *work)
+     }
+     else if (state == 10)
+     {
+-        if (!menu_radio_8004D334(work->pad_data))
++        /* the save screen: a menu, with the pad itself */
++        if (!menu_radio_8004D334(&GV_PadData[(GM_PlayerStatus & PLAYER_SECOND_CONTROLLER) ? 3 : 2]))
+         {
+             --work->state;
+         }
+@@ -920,11 +921,11 @@ static void Act(Work *work)
+ 
+     if (GM_PlayerStatus & PLAYER_SECOND_CONTROLLER)
+     {
+-        work->pad_data = &GV_PadData[3];
++        work->pad_data = GV_KEY_PAD(1);
+     }
+     else
+     {
+-        work->pad_data = &GV_PadData[2];
++        work->pad_data = GV_KEY_PAD(0);
+     }
+ 
+     if (work->field_98 < 16)
+@@ -1045,7 +1046,7 @@ static void Die(Work *work)
+ static int GetResources(Work *work, CONTROL *control, OBJECT *parent)
+ {
+     work->parent = parent;
+-    work->pad_data = &GV_PadData[2];
++    work->pad_data = GV_KEY_PAD(0);
+     work->field_54_vec = control->rot;
+     work->field_5C_ang = work->field_54_vec;
+     work->state = 0;
+diff --git a/source/equip/scope.c b/source/equip/scope.c
+index bd3abd4480a0269d48391b476514463bd647417f..63e1eac0e1a9bc33c5f1e3cbd00626e5df69aa98 100644
+--- a/source/equip/scope.c
++++ b/source/equip/scope.c
+@@ -626,11 +626,11 @@ static void Act(Work *work)
+ 
+     if ((GM_PlayerStatus & PLAYER_SECOND_CONTROLLER) != 0)
+     {
+-        work->old_pad = &GV_PadData[3];
++        work->old_pad = GV_KEY_PAD(1);
+     }
+     else
+     {
+-        work->old_pad = &GV_PadData[2];
++        work->old_pad = GV_KEY_PAD(0);
+     }
+ 
+     pad_status = work->old_pad->status;
+@@ -799,7 +799,7 @@ static int GetResources(Work *work, CONTROL *control, OBJECT *parent)
+     InitMovingBarGraph(work);
+     InitZoomLevelLine(work->zoom_line[0]);
+ 
+-    work->old_pad = &GV_PadData[2];
++    work->old_pad = GV_KEY_PAD(0);
+     work->hud_delay = HUD_DISP_DELAY;
+     work->field_58 = 0;
+     work->field_5E = 2;
 diff --git a/source/game/camera.c b/source/game/camera.c
-index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..9be021624856ba4c437e88a377119caaebf6dd21 100644
+index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..43a79d297feb245ed6b04d7a9898e4fdb925b693 100644
 --- a/source/game/camera.c
 +++ b/source/game/camera.c
 @@ -18,6 +18,10 @@ STATIC int     SECTION(".sbss") dword_800ABA84; // UNUSED
@@ -220,17 +284,17 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..9be021624856ba4c437e88a377119caa
          GV_SubVec3(&GM_Camera.position, &svec_800ABA88, &vec);
          GV_AddVec3(&vec, &gUnkCameraStruct2_800B7868.position, &gUnkCameraStruct2_800B7868.position);
  
-@@ -921,6 +935,1159 @@ void GM_PanCamera(SVECTOR *pan)
+@@ -921,6 +935,1167 @@ void GM_PanCamera(SVECTOR *pan)
      GV_AddVec3(&svec_800ABA88, pan, &svec_800ABA88);
  }
  
 +#ifdef __vita__
 +/* Experimental third-person camera (Vita port; the view comes from the
-+ * options menu, the pause menu or a double tap on the left of the front
-+ * screen's centre, which cycles the game's cameras, near, far): behind Snake
-+ * instead of the stage's cameras, at the near distance or a third farther.
-+ * A double tap on the right of the centre cycles the follow modes below
-+ * (with the game's cameras, the views too: no hidden change). The right
++ * options menu, the pause menu or, with that setting on, a double tap on the
++ * left of the front screen's centre, which cycles the game's cameras, near,
++ * far): behind Snake instead of the stage's cameras, at the near distance or
++ * a third farther. A double tap on the right of the centre cycles the follow
++ * modes below (with the game's cameras, the views too: no hidden change). The right
 + * stick turns it and tilts it; the left stick moves Snake relative to it, as
 + * the rotating cameras of some areas do (the pad origin follows the camera).
 + * A wall between Snake and the camera brings it in front of the wall (the
@@ -292,6 +356,14 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..9be021624856ba4c437e88a377119caa
 +#define TPS_LABEL_FRAMES 60   /* the name shown after a double tap: 2 s */
 +
 +static int     tps_active;
++
++/* Any first-person view, aiming or not: the buttons L and R and the touch
++   zones may do other things then (vita/src/vita_input.c) */
++int Vita_FirstPersonView(void)
++{
++    return GM_Camera.first_person != 0;
++}
++
 +/* the blends between the third-person view and the game's (the elevator
 +   panel, Snake against a wall): from the view last shown, eased a quarter
 +   of the way each frame towards the view due, as the game's own blends */
@@ -1380,7 +1452,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..9be021624856ba4c437e88a377119caa
  static void Act(GV_ACT *work)
  {
      int changed;
-@@ -960,6 +2127,11 @@ static void Act(GV_ACT *work)
+@@ -960,6 +2135,11 @@ static void Act(GV_ACT *work)
              camera_act_helper4_8002F78C();
          }
  
@@ -1393,7 +1465,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..9be021624856ba4c437e88a377119caa
              &gUnkCameraStruct2_800B7868.position,
              &gUnkCameraStruct2_800B7868.target,
 diff --git a/source/game/evpanel.c b/source/game/evpanel.c
-index 90ac2f7e8b0290ecea297be522534db9f9f5b85a..5120e3a35380d5503c04c6e3eb5e09e2ae8f0d13 100644
+index 90ac2f7e8b0290ecea297be522534db9f9f5b85a..187eb38827e0cf262ad1eb864276732586c20612 100644
 --- a/source/game/evpanel.c
 +++ b/source/game/evpanel.c
 @@ -337,8 +337,17 @@ static void s03e_evpanel_800C3994(void)
@@ -1424,6 +1496,15 @@ index 90ac2f7e8b0290ecea297be522534db9f9f5b85a..5120e3a35380d5503c04c6e3eb5e09e2
      GM_Camera.flag = work->field_4C;
      GM_Camera.interp_mode = 2;
      GM_Camera.interp = 30;
+@@ -574,7 +586,7 @@ static void Act(Work *work)
+         }
+         else
+         {
+-            release = GV_PadData[0].release;
++            release = GV_PAD_ANSWER( release );
+             status = GV_PadData[0].status;
+ 
+             if (GV_PadData[0].press & (PAD_DOWN | PAD_UP))
 @@ -662,6 +674,9 @@ static void Act(Work *work)
              DG_VisibleObjs(GM_PlayerBody->objs);
              GM_PlayerStatus &= ~PLAYER_PAD_OFF;
@@ -1842,6 +1923,129 @@ index 4d8215a378a4c1dfc36e83e4f8121c6513959b3e..c299af1613c3ebc091dcc0fe4d4a86fb
                      act( this );
                  }
                  GM_CurrentMap = 0;
+diff --git a/source/libgv/libgv.h b/source/libgv/libgv.h
+index cd4b43b72e128f938f7daeb44c6e2adfd01437eb..6589f89425d3a3d4698fc0e48d98608c4a2b89ee 100644
+--- a/source/libgv/libgv.h
++++ b/source/libgv/libgv.h
+@@ -320,6 +320,25 @@ extern GV_PAD   GV_PadData[4];
+ #endif
+ extern int GV_PadMask;
+ 
++/* GV_PadData[0] and [1] are the pads the game is played with, by the button
++   type of the OPTION screen, [2] and [3] the pads themselves, for the menus.
++   A few things that are played read the latter (the item and weapon windows,
++   the scope, the camera); on the PS Vita, where each action has the key the
++   player chose (vita/src/vita_settings.h), they read these */
++#ifdef __vita__
++extern GV_PAD GV_KeyPadData[2];
++#define GV_KEY_PAD( port ) ( &GV_KeyPadData[ port ] )
++/* a menu that answers to the actions' buttons (the elevator's panel, a
++   message to close) also takes the pad's own Circle and Cross, unless they
++   are the keys of those same actions */
++#define GV_PAD_ANSWER( field ) \
++    ( GV_PadData[0].field & ( PAD_CIRCLE | PAD_CROSS ) ? GV_PadData[0].field \
++      : GV_PadData[0].field | ( GV_PadData[2].field & ( PAD_CIRCLE | PAD_CROSS ) ) )
++#else
++#define GV_KEY_PAD( port ) ( &GV_PadData[ 2 + ( port ) ] )
++#define GV_PAD_ANSWER( field ) ( GV_PadData[0].field )
++#endif
++
+ void GV_InitPadSystem(void);
+ void GV_UpdatePadSystem(void);
+ void GV_OriginPadSystem(int);
+diff --git a/source/libgv/pad.c b/source/libgv/pad.c
+index 4c11a6fd8093cd271ed2ee60e8770c91ed608ceb..aba810b83c65785b52e192b9ff3ecad4c96b8e13 100644
+--- a/source/libgv/pad.c
++++ b/source/libgv/pad.c
+@@ -69,6 +69,42 @@ static int ApplyConfig( int stat )
+     }
+ }
+ 
++#ifdef __vita__
++/* the actions' buttons, whatever their keys and whatever the OPTION screen's
++   type: where a button does what that type says, this is the pad itself again */
++GV_PAD GV_KeyPadData[ 2 ];
++
++extern int vita_button_type;          /* vita/src/vita_settings.c */
++unsigned int Vita_KeyButtons( void ); /* vita/src/vita_input.c */
++
++/* what is left of the buttons, as GV_UpdatePadSystem has it for the pad */
++static u_long KeyPadStatus( u_long stat )
++{
++    if ( DG_UnDrawFrameCount > 0 ) return 0;
++    if ( GM_GameStatus & STATE_DEMO ) return stat;
++    if ( GM_GameStatus & STATE_PADDEMO ) return GV_DemoPadStatus & ~0x06000600;
++    if ( GM_GameStatus & STATE_PADRELEASE ) return 0;
++    if ( GM_GameStatus & STATE_PADMASK ) return stat & GV_PadMask;
++    return stat;
++}
++
++static void UpdateKeyPad( u_long stat )
++{
++    static u_long prev;
++    u_long press = stat & ~prev, release = ~stat & prev;
++    int i;
++
++    for ( i = 0; i < 2; i++ )
++    {
++        GV_KeyPadData[ i ] = GV_PadData[ 2 + i ]; /* the directions, the sticks */
++        GV_KeyPadData[ i ].status = stat >> ( 16 * i );
++        GV_KeyPadData[ i ].press = press >> ( 16 * i );
++        GV_KeyPadData[ i ].release = release >> ( 16 * i );
++    }
++    prev = stat;
++}
++#endif
++
+ static void AnalogStat( int *stat, MTS_PAD *pad )
+ {
+     u_char dx, dy;
+@@ -127,6 +163,9 @@ static inline int GetPadDir( int pad )
+ void GV_UpdatePadSystem( void )
+ {
+     unsigned long ret, button;
++#ifdef __vita__
++    unsigned long keys;
++#endif
+ 
+     int           chan, prev;
+     unsigned int  t0, t1, t2, t3, t4, t5;
+@@ -136,7 +175,15 @@ void GV_UpdatePadSystem( void )
+     int           s3, var;
+ 
+     ret = mts_PadRead(0);
++#ifdef __vita__
++    /* the keys of the actions; those the player did not choose follow the
++       type of the OPTION screen, as ApplyConfig does */
++    vita_button_type = GM_Configuration & GM_CONFIG_BUTTON_MASK;
++    button = Vita_KeyButtons();
++    keys = KeyPadStatus( ApplyConfig( button ) );
++#else
+     button = ApplyConfig(ret);
++#endif
+ 
+     if ( DG_UnDrawFrameCount > 0 )
+     {
+@@ -277,6 +324,9 @@ void GV_UpdatePadSystem( void )
+ 
+     // loc_80016B28
+     ret |= s3 & 0xF000F000;
++#ifdef __vita__
++    keys |= s3 & 0xF000F000;
++#endif
+     button = s3;
+     GV_CopyMemory(GV_PadData, &GV_PadData[2], sizeof(GV_PAD)*2);
+ 
+@@ -331,6 +381,9 @@ void GV_UpdatePadSystem( void )
+         pad++;
+         button = (button >> 16) & 0xFFFF;
+     }
++#ifdef __vita__
++    UpdateKeyPad( keys );
++#endif
+ }
+ 
+ void GV_OriginPadSystem( int org )
 diff --git a/source/menu/datasave.c b/source/menu/datasave.c
 index aa57dacd84d6308415ead80cc401ce34bae05c63..f608f35c9204c34e764be5de6de4410710d4597c 100644
 --- a/source/menu/datasave.c
@@ -2280,8 +2484,44 @@ index 933e3d014d04d9bee4000706b4f3aae7160e262f..a87dead10700b7d5f8eb0aaf848da5ff
      // If the items are explicitly disabled (e.g from gcl command MENU)
      return (GM_DisableItem & bit) != 0;
  }
+diff --git a/source/menu/jimaku.c b/source/menu/jimaku.c
+index 795d5c03bb0e30755d414929736c304dbe0c7d0e..a4e91187a0ed099baf79afd8e99206c14c22076b 100644
+--- a/source/menu/jimaku.c
++++ b/source/menu/jimaku.c
+@@ -36,6 +36,10 @@ void *SECTION(".sbss") MENU_JimakuTextBody;
+ 
+ signed char dword_8009E76C[] = {-1, 0, 1, 0, 0, 1, 0, -1};
+ 
++#ifdef __vita__
++extern int vita_pause_hides_area; /* vita/src/vita_pause.c */
++#endif
++
+ #ifdef MGS_NATIVE
+ static void PresentJimaku(void)
+ {
+@@ -82,6 +86,11 @@ void menu_jimaku_act( MenuWork *work, u_long *ot )
+         {
+             if ( (JimState.field_1_type != 0) ||
+                 !(GM_Configuration & GM_CONFIG_CAPTION_OFF) )
++#ifdef __vita__
++            /* the longest pages of the Vita's settings take the place of the
++               area's name in the pause screen (vita/src/vita_pause.c) */
++            if ( JimState.field_1_type != 1 || !vita_pause_hides_area )
++#endif
+             {
+                 NEW_PRIM(pSprt, work);
+                 LSTORE(0x808080, &pSprt->r0);
+@@ -122,7 +131,7 @@ void menu_jimaku_act( MenuWork *work, u_long *ot )
+ 
+         if ( JimState.field_2_timer == -1 )
+         {
+-            if ( GV_PadData[0].press & PAD_CIRCLE )
++            if ( GV_PAD_ANSWER( press ) & PAD_CIRCLE )
+             {
+                 JimState.field_0_active = 0;
+ 
 diff --git a/source/menu/menuman.c b/source/menu/menuman.c
-index 781ee2d0ec81b2a91add5794b3c6821398889e89..ad50a2ebdcbf3cb850cab3385adeac6c83bc8e74 100644
+index 781ee2d0ec81b2a91add5794b3c6821398889e89..099b783dbb3b64f61744b8374b993318e998847f 100644
 --- a/source/menu/menuman.c
 +++ b/source/menu/menuman.c
 @@ -12,6 +12,7 @@
@@ -2311,11 +2551,52 @@ index 781ee2d0ec81b2a91add5794b3c6821398889e89..ad50a2ebdcbf3cb850cab3385adeac6c
  
  MenuWork SECTION(".bss") Work;
  
-@@ -83,6 +94,19 @@ static void Act(MenuWork *work)
+@@ -74,6 +85,36 @@ TInitKillFn gMenuKillFns_8009E2B4[] = {
+ MenuPrim menu_prim = {0, 0, 0, {0, 0}};
+ TextConfig gMenuTextConfig_8009E2E4 = {0, 0, 0, 0x64808080};
+ 
++#ifdef __vita__
++/* the pad for the game's menus, with the keys the player gave to the windows,
++   the quick changes and the Codec (vita/src/vita_settings.h). In the Codec
++   the pad is itself again, and the Codec's key closes it too, like Select,
++   if that key has no use there */
++static GV_PAD *MenuPad(int state)
++{
++    static GV_PAD merged;
++    int           port = GM_CurrentPadData - GV_PadData;
++    const GV_PAD *pad = &GV_PadData[2 + port], *keys = GV_KEY_PAD(port);
++    const u_short own = PAD_L1 | PAD_R1 | PAD_L2 | PAD_R2 | PAD_SELECT;
++
++    merged = *pad;
++    if (state == MENU_CODEC_OPEN)
++    {
++        if (!(pad->status & PAD_ABXY))
++        {
++            merged.status |= keys->status & PAD_SELECT;
++            merged.press |= keys->press & PAD_SELECT;
++        }
++        return &merged;
++    }
++    /* Circle uses an item in its window */
++    merged.status = (pad->status & ~own) | (keys->status & (own | PAD_CIRCLE));
++    merged.press = (pad->press & ~own) | (keys->press & (own | PAD_CIRCLE));
++    merged.release = (pad->release & ~own) | (keys->release & (own | PAD_CIRCLE));
++    return &merged;
++}
++#endif
++
+ static void Act(MenuWork *work)
+ {
+     u_long *pOtStart;
+@@ -83,6 +124,23 @@ static void Act(MenuWork *work)
  
      pOtStart = (&menu_prim)->ot;
      work->field_24_pInput = &GM_CurrentPadData[2];
 +#ifdef __vita__
++    if (GM_CurrentPadData)
++    {
++        work->field_24_pInput = MenuPad(work->field_2A_state);
++    }
 +    {
 +        /* the Vita settings and actions under PAUSE (vita/src/vita_pause.c):
 +           added before the pause screen's dimming, so drawn over it. Out of
@@ -2331,7 +2612,7 @@ index 781ee2d0ec81b2a91add5794b3c6821398889e89..ad50a2ebdcbf3cb850cab3385adeac6c
      menu_jimaku_act(work, pOtStart);
  #ifdef MGS_GODOT_SCENE
      MENU_InventoryActionsUpdate(work, 1);
-@@ -98,7 +122,34 @@ static void Act(MenuWork *work)
+@@ -98,7 +156,34 @@ static void Act(MenuWork *work)
              {
                  if ((field_28_flags & idx_as_flag) != 0)
                  {
@@ -2366,7 +2647,7 @@ index 781ee2d0ec81b2a91add5794b3c6821398889e89..ad50a2ebdcbf3cb850cab3385adeac6c
                  }
                  idx_as_flag *= 2;
              }
-@@ -234,7 +285,7 @@ void MENU_ResetSystem(void)
+@@ -234,7 +319,7 @@ void MENU_ResetSystem(void)
      MENU_PrimUse = menu_prim.next - menu_prim.buf[1 - GV_Clock];
  
      menu_prim.next = menu_prim.buf[GV_Clock];
@@ -2375,7 +2656,7 @@ index 781ee2d0ec81b2a91add5794b3c6821398889e89..ad50a2ebdcbf3cb850cab3385adeac6c
      menu_prim.ot = DG_ChanlOTag(1);
      MENU_ResetText();
  }
-@@ -268,6 +319,48 @@ void MENU_Color(int r, int g, int b)
+@@ -268,6 +353,48 @@ void MENU_Color(int r, int g, int b)
      config->color = color | code;
  }
  
@@ -2469,7 +2750,7 @@ index b6f487667d1008cf9a904d720123dab4de52a39e..e77f6d4550fe3eeca751f20833fbf9be
  
  #ifdef MGS_NATIVE
 diff --git a/source/menu/radio.c b/source/menu/radio.c
-index b5fac3114b2d656faa9033078310a00a8b62d74f..23f75373f19bcfbd9e169e6ffdcca5499c74f482 100644
+index b5fac3114b2d656faa9033078310a00a8b62d74f..7fed238061702185fc376ab96fecbe313ec23cbf 100644
 --- a/source/menu/radio.c
 +++ b/source/menu/radio.c
 @@ -4,6 +4,8 @@
@@ -2481,19 +2762,21 @@ index b5fac3114b2d656faa9033078310a00a8b62d74f..23f75373f19bcfbd9e169e6ffdcca549
  #endif
  #include <stdlib.h>
  #include <sys/types.h>
-@@ -25,13 +27,39 @@ static int ReiCodecTurboHeld(unsigned short status, int flags)
+@@ -22,16 +24,41 @@
+  * Only dialogue states use this; save/choice states retain original inputs. */
+ static int ReiCodecTurboHeld(unsigned short status, int flags)
+ {
++#ifdef __vita__
++    extern int vita_fast_codec; /* the menus' Fast Codec setting (vita/src/vita_settings.c) */
++    int enabled = vita_fast_codec;
++#else
      static int enabled = -1;
      if (enabled < 0)
      {
-+#ifdef __vita__
-+        /* no launcher sets REI_CODEC_TURBO on the PS Vita: on, as the
-+           launcher's default */
-+        enabled = 1;
-+#else
          const char *option = getenv("REI_CODEC_TURBO");
          enabled = option && option[0] == '1' && option[1] == '\0';
-+#endif
      }
++#endif
      return enabled && (status & PAD_TRIANGLE) && !(flags & 1);
  }
  #endif
@@ -2521,7 +2804,7 @@ index b5fac3114b2d656faa9033078310a00a8b62d74f..23f75373f19bcfbd9e169e6ffdcca549
  #ifdef MGS_GODOT_SCENE
  #include "mgs_godot_codec.h"
  #include "mgs_godot_codec_actions.h"
-@@ -1378,6 +1406,9 @@ skip_fading:
+@@ -1378,6 +1405,9 @@ skip_fading:
              if (!(pCharaStruct2->field_18 & 1) && (CODEC_IS(MGS_CODEC_SKIP) || (pPad->release & PAD_CROSS)
  #ifdef MGS_NATIVE
                  || ReiCodecTurboHeld(pPad->status, pCharaStruct2->field_18)
@@ -2531,7 +2814,7 @@ index b5fac3114b2d656faa9033078310a00a8b62d74f..23f75373f19bcfbd9e169e6ffdcca549
  #endif
                  ))
              {
-@@ -1412,11 +1443,17 @@ skip_fading:
+@@ -1412,11 +1442,17 @@ skip_fading:
                      if (subtitles == NULL)
                      {
                          sub_80041118(work);
@@ -2549,7 +2832,7 @@ index b5fac3114b2d656faa9033078310a00a8b62d74f..23f75373f19bcfbd9e169e6ffdcca549
                          if (MgsLanguageStreamActive())
                              menu_radio_codec_helper__helper13_800410E4(work, subtitles);
                          else
-@@ -1425,6 +1462,10 @@ skip_fading:
+@@ -1425,6 +1461,10 @@ skip_fading:
                      }
                      pCharaStruct2->field_10_subtitles = subtitles;
                  }
@@ -2631,6 +2914,19 @@ index 7e776afaec49c0a5ac312b27d168a833ed3070c7..268a9d61ceaef60f45e21385d776a3a7
  
      tex = DG_GetTexture(GV_StrCode("ketchap_grey"));
      if (tex == NULL) return -1;
+diff --git a/source/okajima/wolf/wolf2.c b/source/okajima/wolf/wolf2.c
+index e213603bb9184fe6fd255ae3075b0ef8a08454bb..3f7566a80620cec6e827a467c269e72bb01d5bd2 100644
+--- a/source/okajima/wolf/wolf2.c
++++ b/source/okajima/wolf/wolf2.c
+@@ -365,7 +365,7 @@ void wolf2_Act(Wolf2Work *work)
+     {
+         AN_Breath(&work->body.objs->objs[6].world);
+ 
+-        if (work->f6FC <= 0 && dword_8009F46C[0] == 1 && (GV_PadData[2].status & PAD_TRIANGLE))
++        if (work->f6FC <= 0 && dword_8009F46C[0] == 1 && (GV_KEY_PAD(0)->status & PAD_TRIANGLE))
+         {
+             pos.vx = (work->control.mov.vx - svector_8009F478.vx) / 3;
+             pos.vy = 0;
 diff --git a/source/onoda/abst/ab_ch.c b/source/onoda/abst/ab_ch.c
 index 131ae179491961609eddb83c479352e5a714f02e..fcff0acf0329e616d79d0bd10a2a09a72d02b513 100644
 --- a/source/onoda/abst/ab_ch.c
@@ -2983,3 +3279,83 @@ index 77d021d49eb91de48a14d46896e1544dd082ee59..eeaa7f3d84c303ee8c78ae79340b47b2
      if (work->frameCount < 0x7fff0000 && GV_PauseLevel == 0)
      {
          work->frameCount++;
+diff --git a/source/thing/sphere.c b/source/thing/sphere.c
+index 0d2390b9dc5103853fc53e68e92f4fa474a68b4e..061f6f237e56a98274a5290cdecd84f4eb866572 100644
+--- a/source/thing/sphere.c
++++ b/source/thing/sphere.c
+@@ -30,6 +30,9 @@ static short SECTION(".bss") sphere_tile_height;
+ static short SECTION(".bss") sphere_elevation;
+ static short SECTION(".bss") sphere_scroll;
+ static int sphere_halfwidth;
++#ifdef __vita__
++#define SPHERE_WIDE 212 /* half the width of a 16:9 picture of 224 lines, 960x544 */
++#endif
+ 
+ /*---------------------------------------------------------------------------*/
+ 
+@@ -68,6 +71,14 @@ static void Act(Work *work)
+     short         *poly_tag;
+     long           tile_height, tile_width;
+ 
++#ifdef __vita__
++    /* the picture's format now (not the Codec's or a movie's, 4:3 over it) */
++    if (!MgsVideoReferenceRequired())
++    {
++        sphere_halfwidth = MgsVideoHalfWidth();
++    }
++#endif
++
+     GetViewDir(&DG_Chanl(0)->eye, &svec);
+ 
+     if (work->speed > 0)
+@@ -262,6 +273,10 @@ static int GetResources(Work *work, int map)
+     sphere_halfwidth = FRAME_WIDTH / 2;
+ #ifdef MGS_NATIVE
+     sphere_halfwidth = MgsVideoHalfWidth();
++#endif
++#ifdef __vita__
++    /* tiles for a 16:9 picture, which the pause menu may turn on later */
++    sphere_halfwidth = MAX(sphere_halfwidth, SPHERE_WIDE);
+ #endif
+     sphere_visible_tiles_x = (2 * sphere_halfwidth + sphere_tile_width - 1) / sphere_tile_width + 1;
+     sphere_visible_tiles_y = (FRAME_HEIGHT / sphere_tile_height) + 1;
+diff --git a/source/thing/sphere2.c b/source/thing/sphere2.c
+index 8a9cb8ee6ad525e3d6d58a62443ec30a79a23b76..e53e5a1cd305fac996a3c15c0b6136209ee683d1 100644
+--- a/source/thing/sphere2.c
++++ b/source/thing/sphere2.c
+@@ -30,6 +30,9 @@ static u_short SECTION(".bss") sphere_tile_height;
+ static u_short SECTION(".bss") sphere_elevation;
+ static u_short SECTION(".bss") sphere_scroll;
+ static int sphere_halfwidth;
++#ifdef __vita__
++#define SPHERE_WIDE 212 /* half the width of a 16:9 picture of 224 lines, 960x544 */
++#endif
+ 
+ /*---------------------------------------------------------------------------*/
+ 
+@@ -66,6 +69,14 @@ static void Act(Work *work)
+     unsigned short u1, v1;
+     long           tile_height, tile_width;
+ 
++#ifdef __vita__
++    /* the picture's format now (not the Codec's or a movie's, 4:3 over it) */
++    if (!MgsVideoReferenceRequired())
++    {
++        sphere_halfwidth = MgsVideoHalfWidth();
++    }
++#endif
++
+     GetViewDir(&DG_Chanl(0)->eye, &dir);
+ 
+     if (work->speed > 0)
+@@ -252,6 +263,10 @@ static int GetResources(Work *work, int map)
+     sphere_halfwidth = 160;
+ #ifdef MGS_NATIVE
+     sphere_halfwidth = MgsVideoHalfWidth();
++#endif
++#ifdef __vita__
++    /* tiles for a 16:9 picture, which the pause menu may turn on later */
++    sphere_halfwidth = MAX(sphere_halfwidth, SPHERE_WIDE);
+ #endif
+     sphere_visible_tiles_x = (2 * sphere_halfwidth + sphere_tile_width - 1) / sphere_tile_width + 1;
+     sphere_visible_tiles_y = 224 / sphere_tile_height + 1;

@@ -66,33 +66,34 @@ index 084230641837de3ed682fdd3de7d52e8f657c36a..6b8dcc633189bb114d3b24bff9e8281a
                  dst[0] = 0;
              }
 diff --git a/psyz/src/platform/sdl3_common.h b/psyz/src/platform/sdl3_common.h
-index 1b8339ddf33347ee3b8006a2f6201c7b211441a5..1e77690308b748892e2dea91d955e3be8bf2140e 100644
+index 1b8339ddf33347ee3b8006a2f6201c7b211441a5..2e806f060d460d3cb77b05237386b11f021f7162 100644
 --- a/psyz/src/platform/sdl3_common.h
 +++ b/psyz/src/platform/sdl3_common.h
-@@ -31,6 +31,12 @@
+@@ -31,6 +31,13 @@
  static bool PlatformBackend_SetDriverVsync(bool enable);
  static void PlatformBackend_Present(void);
  static void QuitPlatform(void);
 +#ifdef PSYZ_PLATFORM_PAD_HOOK
-+// optional host input merged into a port: buttons (PAD* bits) the SDL gamepad
-+// mapping cannot express, such as a handheld's touch panels
-+unsigned int Psyz_PlatformPadButtons(int port);
++// optional host input of a port: given the buttons read (PAD* bits), returns
++// those the game gets, with what the SDL gamepad mapping cannot express, such
++// as a handheld's touch panels
++unsigned int Psyz_PlatformPadButtons(int port, unsigned int pressed);
 +int Psyz_PlatformPadPresent(int port);
 +#endif
  #ifdef PLATFORM_WEB
  void Psyz_WebWaitForNextFrame(void);
  #endif
-@@ -820,6 +826,9 @@ static unsigned int SinglePadRead(int id) {
+@@ -820,6 +827,9 @@ static unsigned int SinglePadRead(int id) {
      }
  #ifdef PSYZ_GODOT_REMOTE
      if (id == 0) pressed |= MgsGodotButtons();
 +#endif
 +#ifdef PSYZ_PLATFORM_PAD_HOOK
-+    pressed |= Psyz_PlatformPadButtons(id);
++    return Psyz_PlatformPadButtons(id, pressed | PadRead_Gamepad(&gamepads[id]));
  #endif
      return pressed | PadRead_Gamepad(&gamepads[id]);
  }
-@@ -849,6 +858,11 @@ static bool PortHasHostInput(int port) {
+@@ -849,6 +859,11 @@ static bool PortHasHostInput(int port) {
      if (port == 0 && Psyz_IosTouchControlsActive()) {
          return true;
      }

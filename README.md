@@ -14,16 +14,19 @@ kept in [README.upstream.md](README.upstream.md).
 
 ## Features
 
+- The original game by default: its cameras, its controls, its 4:3 picture.
+  What the port adds is turned on in an options menu started from the
+  LiveArea, or in the pause menu
 - Native code with a SceGxm renderer, rendered at 3x internally (2x as an option)
-- Native 16:9: the engine widens the field of view, nothing is stretched or
-  cropped (the original 4:3 is an option)
+- Native 16:9 as an option: the engine widens the field of view, nothing is
+  stretched or cropped
 - 60 frames per second in most scenes; the PS1 GPU queue on its own core
 - Sound through sceAudioOut, reverb and final mixing on another core
 - Memory card saves in `ux0:data/mgs`
 - Both discs: the port changes the disc by itself when the game asks for the
   other one
-- L2/R2 on the front touch screen, or on the rear touchpad
-- An options menu started from the LiveArea
+- The key of each action is your choice, a button, a side of the screen or of
+  the rear touchpad, and can differ in first person
 - An experimental third-person camera
 - Optional precise geometry, as PGXP does in PS1 emulators: models without the
   PS1's polygon jitter and texture warping (see [Precise geometry](#precise-geometry))
@@ -74,11 +77,25 @@ in `ux0:data/mgs/` stay.
 ## Options
 
 With the game closed, the **Options** item at the bottom of the LiveArea opens
-the options menu: aspect ratio, internal resolution, precise geometry, render
-thread, sound mixing and latency, L2/R2 placement and the camera. The choices
-are saved to `ux0:data/mgs/args.txt`, which also accepts RE:INTEGRAL's
-command-line options; [vita/args.example.txt](vita/args.example.txt) lists
-them all.
+the options menu. With its defaults the game plays as the original does; its
+pages hold what the port adds:
+
+| Page | Settings |
+| --- | --- |
+| **TPS mode** | The view (the original cameras, or third person near or far), its follow and height, the double taps |
+| **Controls** | A page for the **TPS view** and one for the **FPS view**: the key of each action; the first one also has the speed of the right stick. Then the touch dead zone and the fast Codec |
+| **Graphics** | Aspect ratio, internal resolution, subpixel geometry, perspective textures, thin faces, render thread |
+| **Sound** | Where the sound is mixed, and its latency |
+
+The auto save is on the first page. Left and Right change a setting, Circle
+changes it too or opens a page, and Cross goes back, as in the game. L and R
+show the page beside, and Select puts the page's defaults back (every default
+from the first page); the touch screen works too. The same pages, Sound apart,
+are in game in the pause menu's SETTINGS.
+
+The choices are saved to `ux0:data/mgs/args.txt`, which also accepts
+RE:INTEGRAL's command-line options;
+[vita/args.example.txt](vita/args.example.txt) lists them all.
 
 The **Continue** item, beside the LiveArea's gate, starts the game at the last
 save used, loaded or written (before any, the newest save on the card),
@@ -92,13 +109,12 @@ The PS1 snaps every vertex to a whole pixel and lays textures out linearly
 across each polygon on screen: models shake as they or the camera move, and
 textures bend on large polygons seen at an angle. RE:INTEGRAL records, for
 each vertex of a model polygon, its exact position on screen and its depth,
-for its modern PC renderer. The Vita port uses them too, through two entries
-of the options menu (off by default), also in the pause menu's SETTINGS where
-they apply at once, or their options in `args.txt`:
+for its modern PC renderer. The Vita port uses them too, through two settings
+of the Graphics page (off by default), or their options in `args.txt`:
 
 - **Subpixel geometry** (`--geometry-precision`): models are drawn at their
   exact positions on screen, without the polygon jitter.
-- **Perspective-correct textures** (`--texture-correction`): the textures of
+- **Perspective textures** (`--texture-correction`): the textures of
   models follow the perspective; vertex colours are interpolated as on the PS1.
 
 They apply to the models the game projects (characters, scenery, objects). The
@@ -106,17 +122,17 @@ HUD, 2D effects and screen effects are drawn as before. RE:INTEGRAL's third
 option, `--depth-buffer`, is not supported.
 
 With subpixel geometry, faces that collapse to a line in whole pixels (seen
-edge-on) are a choice, **Thin faces** in the options menu and THIN FACES in
-the pause menu's SETTINGS (`--vita-geometry-thin-faces=N` in `args.txt`):
+edge-on) are a choice, **Thin faces** on the same page
+(`--vita-geometry-thin-faces=N` in `args.txt`):
 
 - **Off** (0): culled everywhere, as on the PS1. A hairline can open at a
   joint of a body in some poses, and a silhouette can lose a notch of a few
   pixels.
-- **Snake only** (1): drawn on Snake's body, culled elsewhere.
-- **Snake and NPCs** (2, the default): drawn on Snake and the other
+- **Snake** (1): drawn on Snake's body, culled elsewhere.
+- **Snake + NPC** (2, the default): drawn on Snake and the other
   characters (guards, bosses, animals), culled in the scenery. No hairline
   at their joints, at no measurable cost at the heliport.
-- **Everywhere** (3): drawn everywhere, as RE:INTEGRAL's PC renderer does. In
+- **All** (3): drawn everywhere, as RE:INTEGRAL's PC renderer does. In
   the heaviest views they cost up to 5 frames per second at 3x (the heliport
   seen from afar).
 
@@ -199,42 +215,73 @@ pack of a few hundred KB at most.
 
 ## Controls
 
-The PlayStation layout on the Vita's buttons, L1/R1 on the shoulder buttons.
+The PlayStation layout on the Vita's buttons. The Vita has no L2 and R2: two
+sides of the front screen stand for them. Each action can have another key, in
+Options → Controls or in the pause menu, SETTINGS → CONTROLS:
 
-![Touch controls: L2 on the left quarter of the front screen and R2 on the right quarter, double taps in the centre for the view and the camera follow mode of the TPS view, the edges ignored; or L2 and R2 on the halves of the rear touchpad](vita/docs/touch-controls.svg)
+| Action | Key by default |
+| --- | --- |
+| Fire / grab | Square |
+| Punch / action | Circle |
+| Crouch | Cross |
+| First person | Triangle |
+| Quick item: puts away or takes back the item in use | The button L (L1) |
+| Quick weapon: the same for the weapon | The button R (R1) |
+| Item window, open while held | The left quarter of the front screen (L2) |
+| Weapon window, open while held | The right quarter of the front screen (R2) |
+| Codec | Select |
 
-- **L2/R2:** hold a thumb on the left quarter of the front screen for L2 (the
-  item window) or on the right quarter for R2 (the weapon window); browse the
-  window with the other stick (the right one for L2, the left one for R2) or
-  by sliding that thumb. Touches that start on the very edges of the screen
-  are ignored (Options → Touch dead zone), so a thumb on a stick does not
-  press them. The Options menu can also move them to the rear touchpad (left
-  half L2, right half R2).
-- **Views:** the original cameras, or an experimental third-person camera
-  behind Snake, near or a third farther (Options → Camera for the one at
-  start). The right stick turns and tilts the third-person camera. In game, a
-  double tap on the left of the front screen's centre cycles the views, on its
-  right the third-person follow modes (v1 classic, v2 no limit, v3 recentre,
-  v4 smooth, v5 fluid: it follows Snake's path and eases its turns); with the
-  original cameras both change the view. Its height follows Snake's eyes,
-  which bob as he runs, or (Options or pause menu SETTINGS → Camera height)
-  the same smoothed, or steady: the floor under him plus his eyes' height
-  smoothed, no bobbing. When a scene takes Snake's place (strapped down for
-  the torture, on the rope down the tower, in the jeep of the escape), the
+![Touch zones, as they are by default: the item window on the left quarter of the front screen and the weapon window on the right quarter, its edges ignored; its centre takes the double taps for the view and the follow mode when they are turned on; the two halves of the rear touchpad do nothing until an action is given to them](vita/docs/touch-controls.svg)
+
+- **Choosing a key:** on the row of an action, Circle (or a tap, in the
+  options menu) asks for its key, which is the next one pressed: a button, a
+  tap on the left or the right quarter of the front screen, two taps on the
+  left or the right half of the rear touchpad. The D-pad cancels. No other row
+  changes, but the one of the action that had that key: it goes back to its
+  default key or, if that is the one just taken, shows None until it is given
+  another.
+- **Touch zones:** a finger on a zone holds its key. While a touch holds a
+  window open, both sticks browse it as the D-pad does, and so does sliding
+  that thumb on the front screen. Touches that start on the very edges of the
+  screen are ignored (Touch dead zone), so a thumb on a stick does not press
+  them.
+- **TPS view, FPS view:** the keys are set once for when Snake is seen from
+  outside, by the original cameras or the third-person one, and once for when
+  the game looks through his eyes (first person, the scope, the camera, the
+  Stinger, the PSG1). The second set follows the first until changed: R can
+  change weapons outside and fire in first person. A key held while the view
+  changes keeps what it did until it is released.
+- **The game's own menus** (title, Codec, saves, options) keep the original
+  buttons, whatever the keys. The button types A, B and C of the game's options
+  apply to the actions whose key was not changed.
+- **Third-person camera** (experimental, off by default; Options → TPS mode →
+  View): a camera behind Snake, near or a third farther, turned and tilted
+  with the right stick. It comes back behind him in five ways (Follow: v1
+  classic, v2 no limit, v3 recentre, v4 smooth, v5 fluid, which follows his
+  path and eases its turns). Its height follows Snake's eyes, which bob as he
+  runs, or the same smoothed, or steady: the floor under him plus his eyes'
+  height smoothed, no bobbing. When a scene takes Snake's place (strapped down
+  for the torture, on the rope down the tower, in the jeep of the escape), the
   game's own camera stays. The scenery was built for the original cameras:
   expect holes and missing walls.
-- **Codec:** hold Triangle to go through the lines that can be skipped, as if
-  Cross were pressed on each (RE:INTEGRAL's Codec turbo, on by default in its
-  PC launcher); save screens and questions keep their own buttons.
+- **Double tap** (off by default; Options → TPS mode): in game, two taps on
+  the left of the front screen's centre go to the next view, on its right to
+  the next follow of the third-person camera; with the original cameras both
+  change the view.
+- **Fast Codec** (off by default; Options → Controls): hold Triangle to go
+  through the lines that can be skipped, as if Cross were pressed on each
+  (RE:INTEGRAL's Codec turbo); save screens and questions keep their own
+  buttons.
 - **Pause menu:** under PAUSE (Start): SETTINGS, QUICK SAVE, QUICK LOAD and
-  MAIN MENU, chosen with the D-pad or the left stick, Cross or Circle to
-  confirm. SETTINGS (Right, Cross or Circle) lists what can change in game,
-  on two pages: camera and controls (the view, the follow, the camera speed
-  and height, the double taps, the touch dead zone, L2/R2), then picture and
-  save (subpixel geometry, perspective-correct textures, thin faces and the
-  auto save). Up and Down go round a page, L1 or R1 shows the other one;
-  Left, Right, Cross or Circle change the selected setting, Triangle comes
-  back; changes apply at once and are kept in `args.txt`.
+  MAIN MENU, chosen with the D-pad or the left stick; Circle confirms and
+  Cross goes back, as in the game's menus. SETTINGS (Right or Circle) opens
+  the options menu's pages, always on the first one: TPS MODE, CONTROLS,
+  GRAPHICS, and the auto save. Up and Down go round a page, Left, Right or
+  Circle change the selected setting, Right or Circle open the selected page,
+  L and R show the page beside, and Select, pressed twice, puts back the keys
+  of a view's page; a line under the page says what the setting does. Changes
+  apply at once, except the internal resolution and the render thread, which
+  wait for the next start of the game; they are kept in `args.txt`.
   QUICK LOAD and MAIN MENU (back to the title screen) ask for a second press.
   The quick save is a memory card save, the same as a Codec save, listed by
   the game's load menu: it replaces the save in use (the last one loaded or
@@ -244,15 +291,14 @@ The PlayStation layout on the Vita's buttons, L1/R1 on the shoulder buttons.
   CARD FULL. Right on the quick save or the quick load (a triangle marks
   them, as it marks SETTINGS) opens a page listing the saves of a card, the
   one in use marked: a new save or one to save over, the save to load;
-  Square erases a save, L1 or R1 shows the other card, Left or Triangle
-  comes back. Saving over a save, loading and erasing ask for a second
-  press.
+  Square erases a save, L or R shows the other card, Left or Cross comes
+  back. Saving over a save, loading and erasing ask for a second press.
 - **Controller port 2:** while the game reads the second controller port
-  (Psycho Mantis), the first page of the pause menu's SETTINGS ends with
-  CONTROLLER PORT (Up from the first line): Cross, Circle, Left or Right
-  moves the controls to port 2 and back, as plugging the PS1 controller into
-  the other port (F2 or L3+R3 in RE:INTEGRAL on PC). They return to port 1
-  by themselves when the game stops reading port 2.
+  (Psycho Mantis), the pause menu's SETTINGS opens on CONTROLLER PORT, its
+  first line then: Circle, Left or Right moves the controls to port 2 and
+  back, as plugging the PS1 controller into the other port (F2 or L3+R3 in
+  RE:INTEGRAL on PC). They return to port 1 by themselves when the game stops
+  reading port 2.
 - **Auto save** (off by default; Options → Auto save, or in the pause menu,
   SETTINGS or the first line of its save page): at each new area, once Snake
   is in control, the game saves itself in a slot of its own, Auto Save,
