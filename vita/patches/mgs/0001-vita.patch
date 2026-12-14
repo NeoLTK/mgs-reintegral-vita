@@ -189,7 +189,7 @@ index c6f0101088ce4736e205292a0b12e44e13cc816d..7d4110d31906d92465e815a4ef386c5e
      GM_PlayerBody = body;
  
 diff --git a/source/game/camera.c b/source/game/camera.c
-index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..746a93357c76932b1e6bc9339573a94ac7e08a96 100644
+index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..9be021624856ba4c437e88a377119caaebf6dd21 100644
 --- a/source/game/camera.c
 +++ b/source/game/camera.c
 @@ -18,6 +18,10 @@ STATIC int     SECTION(".sbss") dword_800ABA84; // UNUSED
@@ -220,7 +220,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..746a93357c76932b1e6bc9339573a94a
          GV_SubVec3(&GM_Camera.position, &svec_800ABA88, &vec);
          GV_AddVec3(&vec, &gUnkCameraStruct2_800B7868.position, &gUnkCameraStruct2_800B7868.position);
  
-@@ -921,6 +935,766 @@ void GM_PanCamera(SVECTOR *pan)
+@@ -921,6 +935,1159 @@ void GM_PanCamera(SVECTOR *pan)
      GV_AddVec3(&svec_800ABA88, pan, &svec_800ABA88);
  }
  
@@ -561,6 +561,12 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..746a93357c76932b1e6bc9339573a94a
 +#define TPS_HEIGHT_FLOOR  0.08f /* s */
 +#define TPS_HEIGHT_STEP   250   /* a floor change larger than this in one frame is sudden */
 +#define TPS_HEIGHT_NONE   30000 /* levels[0] beyond this: no floor */
++/* steady: a floor that is not under his eyes, between these heights, is not
++   his (game/control.c CheckHeight takes a ceiling at the last floor's height
++   for the floor, and gives 0 when it finds none: the landings of the tower's
++   spiral staircase); the last one is kept */
++#define TPS_FLOOR_EYES_MIN 200  /* crawling: the eyes 340 above the floor */
++#define TPS_FLOOR_EYES_MAX 4000 /* standing 1498, more while he drops */
 +
 +static int   th_mode = -1; /* the mode the state below is for, -1 none */
 +static float th_a, th_b;   /* smooth: the eyes' height; steady: above the floor */
@@ -593,9 +599,10 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..746a93357c76932b1e6bc9339573a94a
 +    else
 +    {
 +        floor_y = GM_PlayerControl->levels[0];
-+        if (floor_y > TPS_HEIGHT_NONE || floor_y < -TPS_HEIGHT_NONE)
++        if (floor_y > TPS_HEIGHT_NONE || floor_y < -TPS_HEIGHT_NONE ||
++            eye_y - floor_y < TPS_FLOOR_EYES_MIN || eye_y - floor_y > TPS_FLOOR_EYES_MAX)
 +        {
-+            floor_y = reset ? eye_y : th_last_floor; /* none: keep the last one */
++            floor_y = reset ? eye_y : th_last_floor; /* none or not his: keep the last one */
 +        }
 +        if (reset)
 +        {
@@ -621,6 +628,371 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..746a93357c76932b1e6bc9339573a94a
 +    }
 +    th_mode = mode;
 +    return (int)floorf(value + 0.5f);
++}
++
++/* The communication tower's spiral staircase moves the whole world 32000
++   up or down when Snake passes from one of its sections to the next
++   (takabe/rasen.c, GM_PanCamera), at one or two points of the stairs. The
++   game's camera moves with it; the third-person view's smoothing followed
++   the jump over a few tenths of a second, showing another floor meanwhile.
++   A jump of Snake's eyes no movement can make in a frame shifts everything
++   smoothed by as much: the view stays as it is on screen. */
++#define TPS_REBASE 8000
++static int tps_last_eye_y;
++
++static void TpsShiftY(int dy)
++{
++    if (th_mode == 1)
++    {
++        th_a += (float)dy;
++        th_b += (float)dy;
++    }
++    else if (th_mode == 2)
++    {
++        th_floor += (float)dy; /* th_a, th_b: above the floor */
++        th_last_floor += dy;
++    }
++    tps_target.vy += dy;
++    v5_pos[1] += (float)dy;
++    tps_shown_eye.vy += dy;
++    tps_shown_at.vy += dy;
++    tps_blend_eye.vy += dy;
++    tps_blend_at.vy += dy;
++}
++
++/* Ceilings. A floor is its upper side only for the game (libhzd): its fixed
++   cameras needed no more. The third-person camera may rise into what hangs
++   under a floor above Snake: in the communication tower, the flight over the
++   last one before a door's storey runs 4000 above it with the same slope; its
++   steps are shown 100 to 440 below its floor and its underside 570 below, all
++   of which the line of sight crosses without a hit, and its steps filled the
++   screen. The floors Snake can walk under therefore hold the camera below
++   them: it is tilted less, eased, and keeps its distance; it comes closer, at
++   once, for what the tilt has not cleared. The underside of a slope ends flat
++   at its foot, as the stairs' do. */
++#define TPS_ROOM_FLAT   400    /* kept below a flat floor by the tilt */
++#define TPS_ROOM_SLOPE  700    /* ...and below a slope */
++#define TPS_SLAB_FLAT   250    /* what hangs below a flat floor: never entered */
++#define TPS_SLAB_SLOPE  570    /* ...and below a slope */
++#define TPS_AHEAD       600    /* floors this far behind the camera count... */
++#define TPS_AHEAD_RISE  2.0f   /* ...less and less: higher by this per unit */
++#define TPS_TILT_IN     0.08f  /* s: tilted under a floor */
++#define TPS_TILT_OUT    0.25f  /* s: and back */
++#define TPS_CEILINGS    24
++#define TPS_NO_FOOT     ( -100000.0f )
++
++typedef struct
++{
++    float from, to;        /* where the line of sight is under it, horizontally */
++    float y, slope;        /* its height there, and per unit of distance */
++    float room, room_foot; /* the underside for the tilt: this far below it,
++                              never lower than its foot's */
++    float slab, slab_foot; /* the same for the distance */
++} TPS_CEILING;
++
++static TPS_CEILING tps_ceiling[TPS_CEILINGS];
++static int         tps_ceilings;
++static float       tps_ceiling_max; /* what stops the view before it: none beyond */
++static float       tps_drop;        /* how much lower the camera is tilted */
++
++/* The stretch of the line from x, z along dx, dz that is over a floor, within
++   0..max: 0 when none. Floors are convex. */
++static int TpsOverFloor(const HZD_FLR *flr, float x, float z, float dx, float dz, float max,
++                        float *from, float *to)
++{
++    const HZD_VEC *p = &flr->p1;
++    float          area = 0.0f, h0 = 0.0f, h1 = max;
++    int            i;
++
++    for (i = 0; i < 4; i++)
++    {
++        const HZD_VEC *a = &p[i], *b = &p[(i + 1) & 3];
++        area += (float)a->x * (float)b->z - (float)b->x * (float)a->z;
++    }
++    for (i = 0; i < 4; i++)
++    {
++        const HZD_VEC *a = &p[i], *b = &p[(i + 1) & 3];
++        float ex = (float)(b->x - a->x), ez = (float)(b->z - a->z), in, way, h;
++
++        if (area < 0.0f)
++        {
++            ex = -ex;
++            ez = -ez;
++        }
++        in = ex * (z - (float)a->z) - ez * (x - (float)a->x); /* inside: positive */
++        way = ex * dz - ez * dx;
++        if (way > -0.001f && way < 0.001f)
++        {
++            if (in < 0.0f)
++            {
++                return 0;
++            }
++            continue;
++        }
++        h = -in / way;
++        if (way > 0.0f)
++        {
++            h0 = h > h0 ? h : h0;
++        }
++        else
++        {
++            h1 = h < h1 ? h : h1;
++        }
++        if (h0 >= h1)
++        {
++            return 0;
++        }
++    }
++    *from = h0;
++    *to = h1;
++    return 1;
++}
++
++static float TpsFloorY(const HZD_FLR *flr, float x, float z)
++{
++    if ((flr->b1.h & HZD_FLOOR_FLAT) || flr->p3.h == 0)
++    {
++        return (float)flr->b1.y;
++    }
++    /* its normal: p1.h, p3.h upwards, p2.h (libhzd/online.c SetNormal) */
++    return (float)flr->p1.y - ((x - (float)flr->p1.x) * (float)flr->p1.h +
++                               (z - (float)flr->p1.z) * (float)flr->p2.h) / (float)flr->p3.h;
++}
++
++/* the floors above the line of sight from tps_target, for a yaw and a tilt,
++   up to the camera and some way behind it (ahead) */
++static void TpsFindCeilings(int yaw, int pitch, int distance, int ahead)
++{
++    HZD_HDL *hzd = GM_PlayerControl->map->hzd;
++    HZD_GRP *grp = hzd->def->groups;
++    HZD_FLR *flr;
++    SVECTOR  rot, dir, far, hit;
++    float    x = tps_target.vx, y = tps_target.vy, z = tps_target.vz;
++    float    dx = -sinf(V5Angle((float)yaw)), dz = -cosf(V5Angle((float)yaw));
++    float    rise = tanf(V5Angle((float)pitch));
++    float    max = (float)distance * cosf(V5Angle((float)pitch)) + (float)ahead;
++    float    from, to, y0, y1, l0, l1, room;
++    int      group = HZD_CurrentGroup, i, j, flat;
++
++    tps_ceilings = 0;
++
++    /* not beyond a wall (up to the camera, VitaTpsCamera looks for one) */
++    rot.vx = pitch;
++    rot.vy = yaw;
++    rot.vz = 0;
++    GV_DirVec3(&rot, distance + ahead, &dir);
++    SaturatedSub(&tps_target, &dir, &far);
++    if (ahead > 0 &&
++        HZD_OnlineHazardCheck(hzd, &tps_target, &far, HZD_CHK_SEGMENT, HZD_SEG_NO_PLAYER))
++    {
++        HZD_GetOnlinePoint(&hit);
++        l0 = (float)hit.vx - x;
++        l1 = (float)hit.vz - z;
++        l0 = sqrtf(l0 * l0 + l1 * l1);
++        max = l0 < max ? l0 : max;
++    }
++
++    for (i = hzd->def->n_groups; i > 0; i--, group >>= 1, grp++)
++    {
++        if (!(group & 1))
++        {
++            continue;
++        }
++        for (flr = grp->floors, j = grp->n_floors; j > 0; j--, flr++)
++        {
++            TPS_CEILING *c = &tps_ceiling[tps_ceilings];
++
++            if ((float)flr->b2.x < (dx < 0.0f ? x + dx * max : x) ||
++                (float)flr->b1.x > (dx > 0.0f ? x + dx * max : x) ||
++                (float)flr->b2.z < (dz < 0.0f ? z + dz * max : z) ||
++                (float)flr->b1.z > (dz > 0.0f ? z + dz * max : z) ||
++                !TpsOverFloor(flr, x, z, dx, dz, max, &from, &to))
++            {
++                continue;
++            }
++            y0 = TpsFloorY(flr, x + dx * from, z + dz * from);
++            y1 = TpsFloorY(flr, x + dx * to, z + dz * to);
++            l0 = y + rise * from; /* the line of sight */
++            l1 = y + rise * to;
++            if (l0 >= y0)
++            {
++                /* seen from above: it stops the view where they cross */
++                if (l1 < y1)
++                {
++                    max = from + (to - from) * (l0 - y0) / ((l0 - y0) + (y1 - l1));
++                }
++                continue;
++            }
++            if (y0 <= y || tps_ceilings == TPS_CEILINGS)
++            {
++                continue;
++            }
++            flat = (flr->b1.h & HZD_FLOOR_FLAT) != 0;
++            room = flat ? TPS_ROOM_FLAT : TPS_ROOM_SLOPE;
++            if (from <= 0.0f && room > (y0 - y) * 0.5f)
++            {
++                room = (y0 - y) * 0.5f; /* right over him: half the way at most */
++            }
++            c->from = from;
++            c->to = to;
++            c->y = y0;
++            c->slope = (y1 - y0) / (to - from);
++            c->room = room;
++            c->slab = flat ? TPS_SLAB_FLAT : TPS_SLAB_SLOPE;
++            c->slab = c->slab < room ? c->slab : room;
++            c->room_foot = c->slab_foot = TPS_NO_FOOT;
++            if (!flat)
++            {
++                c->room_foot = (float)flr->b1.y - TPS_ROOM_FLAT;
++                c->slab_foot = (float)flr->b1.y - TPS_SLAB_FLAT;
++                if (from <= 0.0f)
++                {
++                    c->room_foot = c->room_foot < y0 - room ? c->room_foot : y0 - room;
++                    c->slab_foot = c->slab_foot < y0 - c->slab ? c->slab_foot : y0 - c->slab;
++                }
++            }
++            if (from > 0.0f && y0 - room < y && c->room_foot < y)
++            {
++                continue; /* beside him at the height of his head: not over his way */
++            }
++            tps_ceilings++;
++        }
++    }
++    tps_ceiling_max = max;
++}
++
++/* the tilt that clears them, or the player's own */
++static int TpsTilt(int pitch, int distance)
++{
++    float reach = (float)distance * cosf(V5Angle((float)pitch));
++    float slope = tanf(V5Angle((float)pitch)), own = slope;
++    int   i, k;
++
++    for (i = 0; i < tps_ceilings; i++)
++    {
++        const TPS_CEILING *c = &tps_ceiling[i];
++        float end = c->to < tps_ceiling_max ? c->to : tps_ceiling_max;
++        float at[4], under, foot;
++
++        if (c->from >= end)
++        {
++            continue;
++        }
++        /* straight stretches: their ends are enough */
++        at[0] = c->from;
++        at[1] = end;
++        at[2] = reach; /* under the camera itself */
++        at[3] = c->slope == 0.0f ? c->from
++              : c->from + (c->room_foot + c->room - c->y) / c->slope; /* the foot's end */
++        for (k = 0; k < 4; k++)
++        {
++            if (at[k] <= 1.0f || at[k] < c->from || at[k] > end)
++            {
++                continue;
++            }
++            under = c->y + c->slope * (at[k] - c->from) - c->room;
++            foot = c->room_foot;
++            under = under > foot ? under : foot;
++            if (at[k] > reach)
++            {
++                under += (at[k] - reach) * TPS_AHEAD_RISE;
++            }
++            under = (under - (float)tps_target.vy) / at[k];
++            slope = under < slope ? under : slope;
++        }
++    }
++    if (slope == own)
++    {
++        return pitch;
++    }
++    i = (int)floorf(atanf(slope) * (4096.0f / 6.28318531f));
++    return i < TPS_PITCH_MIN ? TPS_PITCH_MIN : i;
++}
++
++/* how far the camera may be at a tilt without entering what hangs below them */
++static int TpsCeilingTrack(int pitch, int distance)
++{
++    float c0 = cosf(V5Angle((float)pitch)), rise = tanf(V5Angle((float)pitch));
++    float best = (float)distance * c0;
++    int   i, k, entered = 0;
++
++    if (pitch != tps_pitch)
++    {
++        /* tilted lower: other floors may be above the line of sight */
++        TpsFindCeilings(tps_yaw, pitch, distance, 0);
++    }
++    for (i = 0; i < tps_ceilings; i++)
++    {
++        const TPS_CEILING *c = &tps_ceiling[i];
++        float a = c->from, b = c->to, above, way, h;
++
++        /* from where the line of sight is over both the underside and its foot's */
++        for (k = 0; k < 2; k++)
++        {
++            above = (float)tps_target.vy -
++                    (k == 0 ? c->y - c->slab - c->slope * c->from : c->slab_foot);
++            way = rise - (k == 0 ? c->slope : 0.0f);
++            if (way > -0.0001f && way < 0.0001f)
++            {
++                b = above > 0.0f ? b : -1.0f;
++                continue;
++            }
++            h = -above / way;
++            if (way > 0.0f)
++            {
++                a = h > a ? h : a;
++            }
++            else
++            {
++                b = h < b ? h : b;
++            }
++        }
++        if (a < b && a < best)
++        {
++            best = a;
++            entered = 1;
++        }
++    }
++    return entered ? (int)(best / c0) : distance;
++}
++
++/* the camera's tilt: the player's, less what a floor above asks */
++static int TpsTiltNow(void)
++{
++    int tilt = tps_pitch - (int)floorf(tps_drop + 0.5f);
++    return tilt < TPS_PITCH_MIN ? TPS_PITCH_MIN : tilt;
++}
++
++/* the same once the floors above are looked at for this frame */
++static int TpsTiltUnderFloors(int distance, int reset)
++{
++    static float most; /* for the log */
++    int   frames = GV_PassageTime < 1 ? 1 : GV_PassageTime > 4 ? 4 : GV_PassageTime;
++    float want;
++
++    TpsFindCeilings(tps_yaw, tps_pitch, distance, TPS_AHEAD);
++    want = (float)(tps_pitch - TpsTilt(tps_pitch, distance));
++    if (reset)
++    {
++        tps_drop = want;
++    }
++    tps_drop += (want - tps_drop) *
++                (1.0f - expf(-(frames / 60.0f) / (want > tps_drop ? TPS_TILT_IN : TPS_TILT_OUT)));
++    if (want == 0.0f && tps_drop < 0.5f)
++    {
++        tps_drop = 0.0f;
++    }
++    if (tps_drop > 34.0f)
++    {
++        most = tps_drop > most ? tps_drop : most;
++    }
++    else if (most > 0.0f && tps_drop < 6.0f)
++    {
++        printf("[camera] passed under a floor: tilted %d degrees lower at most\n",
++               (int)(most * 360.0f / 4096.0f + 0.5f));
++        most = 0.0f;
++    }
++    return TpsTiltNow();
 +}
 +
 +/* TPS_ON: the third-person camera; TPS_WALL: Snake against a wall, the
@@ -686,6 +1058,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..746a93357c76932b1e6bc9339573a94a
 +    int     sx, sy, lx, ly, track, len, diff, step, speed, origin, manual;
 +    int     facing, mode, moving, distance, wall;
 +    int     holding = 0; /* at a wall, the game's view awaited: the angle kept */
++    int     rebased = 0; /* the world moved with Snake this frame (TpsShiftY) */
 +
 +    if (GV_PauseLevel != 0)
 +    {
@@ -840,6 +1213,17 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..746a93357c76932b1e6bc9339573a94a
 +
 +    distance = vita_camera_view == 2 ? TPS_TRACK_FAR : TPS_TRACK;
 +
++    if (tps_active)
++    {
++        int dy = GM_SnakeCamera.position.vy - tps_last_eye_y;
++        if (dy > TPS_REBASE || dy < -TPS_REBASE)
++        {
++            TpsShiftY(dy); /* the world moved with Snake: see TpsShiftY */
++            rebased = 1;
++            printf("[camera] the world moved %d high: third-person view moved with it\n", dy);
++        }
++    }
++    tps_last_eye_y = GM_SnakeCamera.position.vy;
 +    eye = GM_SnakeCamera.position;
 +    eye.vy = TpsHeight(eye.vy, !tps_active) + TPS_HEIGHT; /* see TpsHeight */
 +    facing = GM_SnakeCamera.rotate2.vy & 0xFFF;
@@ -942,25 +1326,34 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..746a93357c76932b1e6bc9339573a94a
 +        GV_NearExp2V(&tps_target, &eye, 3);
 +    }
 +
-+    rot.vx = tps_pitch;
++    rot.vx = rebased ? TpsTiltNow() : TpsTiltUnderFloors(distance, !tps_active);
 +    rot.vy = tps_yaw;
 +    rot.vz = 0;
-+    track = distance;
-+    wall = 0;
-+    GV_DirVec3(&rot, track, &dir);
-+    SaturatedSub(&tps_target, &dir, &want);
-+    if (HZD_OnlineHazardCheck(GM_PlayerControl->map->hzd, &tps_target, &want, HZD_CHK_ALL,
-+                              HZD_SEG_NO_PLAYER))
++    if (!rebased)
 +    {
-+        HZD_GetOnlinePoint(&hit);
-+        GV_SubVec3(&hit, &tps_target, &hit);
-+        len = GV_VecLen3(&hit) - TPS_WALL_GAP;
-+        track = len < TPS_NEAR ? TPS_NEAR : len;
-+        wall = 1;
++        track = TpsCeilingTrack(rot.vx, distance);
++        track = track < TPS_NEAR ? TPS_NEAR : track;
++        wall = track < distance;
++        GV_DirVec3(&rot, track, &dir);
++        SaturatedSub(&tps_target, &dir, &want);
++        if (HZD_OnlineHazardCheck(GM_PlayerControl->map->hzd, &tps_target, &want, HZD_CHK_ALL,
++                                  HZD_SEG_NO_PLAYER))
++        {
++            HZD_GetOnlinePoint(&hit);
++            GV_SubVec3(&hit, &tps_target, &hit);
++            len = GV_VecLen3(&hit) - TPS_WALL_GAP;
++            len = len < TPS_NEAR ? TPS_NEAR : len;
++            track = len < track ? len : track;
++            wall = 1;
++        }
++        /* a wall, or what hangs under a floor above, closes in at once;
++           otherwise (backing off, another view) the camera eases to its
++           distance */
++        tps_track = wall && track < tps_track ? track : GV_NearExp4(tps_track, track);
 +    }
-+    /* a wall closes in at once; otherwise (backing off, another view) the
-+       camera eases to its distance */
-+    tps_track = wall && track < tps_track ? track : GV_NearExp4(tps_track, track);
++    /* else Snake gets the map of his new place later in the frame
++       (takabe/rasen.c): the one he still has says nothing about what is
++       around him now, the tilt and the distance stay as they were */
 +
 +    GV_DirVec3(&rot, tps_track, &dir);
 +    SaturatedSub(&tps_target, &dir, &gUnkCameraStruct2_800B7868.position);
@@ -987,7 +1380,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..746a93357c76932b1e6bc9339573a94a
  static void Act(GV_ACT *work)
  {
      int changed;
-@@ -960,6 +1734,11 @@ static void Act(GV_ACT *work)
+@@ -960,6 +2127,11 @@ static void Act(GV_ACT *work)
              camera_act_helper4_8002F78C();
          }
  
