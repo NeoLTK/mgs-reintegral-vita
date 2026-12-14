@@ -8,6 +8,8 @@
  *   ux0:data/mgs/disc1.cue (+ .bin)   Metal Gear Solid Integral, SLPM-86247
  *   ux0:data/mgs/disc2.cue (+ .bin)   Disc 2, SLPM-86248 (optional)
  *
+ * (disk1 and disk2 work too, see OtherSpelling)
+ *
  * The game then runs as fiber 0 on this thread (see vita_threads.c). */
 
 #include <psp2/io/stat.h>
@@ -51,6 +53,39 @@ static void SDLCALL LogToStdout(void* userdata, int category,
 static int FileExists(const char* path) {
     SceIoStat st;
     return sceIoGetstat(path, &st) >= 0;
+}
+
+/* The disc images are looked up as disc1 and disc2; the other spelling,
+ * disk1 and disk2, works too, whichever the files have and their .cue's FILE
+ * line gives: a file whose name starts with one is opened with the other
+ * when it is not there. Both readers of a .cue and of its image open them
+ * with fopen (src/mgs_safety.c, PsyZ's libcd.c), wrapped here by the linker.
+ * Returns 0 for any other name. */
+static int OtherSpelling(const char* path, char* other, size_t size) {
+    const char* slash = strrchr(path, '/');
+    size_t length = strlen(path), name = slash ? (size_t)(slash - path) + 1 : 0;
+    if (length >= size || length < name + 4 || strncasecmp(path + name, "dis", 3) != 0 ||
+        !strchr("cCkK", path[name + 3])) {
+        return 0;
+    }
+    memcpy(other, path, length + 1);
+    other[name + 3] ^= 'c' ^ 'k'; /* one bit, the same for capitals */
+    return 1;
+}
+
+static int DiscFileExists(const char* path) {
+    char other[256];
+    return FileExists(path) || (OtherSpelling(path, other, sizeof(other)) && FileExists(other));
+}
+
+FILE* __real_fopen(const char* path, const char* mode);
+FILE* __wrap_fopen(const char* path, const char* mode) {
+    char other[256];
+    FILE* file = __real_fopen(path, mode);
+    if (!file && mode[0] == 'r' && OtherSpelling(path, other, sizeof(other))) {
+        file = __real_fopen(other, mode);
+    }
+    return file;
 }
 
 /* --vita-* options belong to this port: RE:INTEGRAL's parser rejects
@@ -184,7 +219,7 @@ static void BuildArguments(int continuing) {
      * title screen then says what is missing); --vita-test-no-disc-two: as
      * without Disc 2 (tests of its messages) */
     if (!HasArg("--disc-two") && !HasArg("--vita-test-no-disc-two") &&
-        FileExists(VITA_DATA_DIR "/disc2.cue") && FileExists(VITA_DATA_DIR "/disc2.bin")) {
+        DiscFileExists(VITA_DATA_DIR "/disc2.cue") && DiscFileExists(VITA_DATA_DIR "/disc2.bin")) {
         AddArg("--disc-two");
         AddArg(VITA_DATA_DIR "/disc2.cue");
     }

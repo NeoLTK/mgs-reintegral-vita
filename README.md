@@ -47,8 +47,9 @@ kept in [README.upstream.md](README.upstream.md).
 1. Install the VPK of the latest release (`mgs-integral-vita-<version>.vpk`)
    with VitaShell.
 2. Copy your disc images to `ux0:data/mgs/`: Disc 1 as `disc1.bin` and
-   `disc1.cue`, Disc 2 as `disc2.bin` and `disc2.cue`. Each `.cue` file must
-   contain exactly (with `disc2.bin` in Disc 2's):
+   `disc1.cue`, Disc 2 as `disc2.bin` and `disc2.cue` (the spelling `disk1`,
+   `disk2` works too). Each `.cue` file must contain exactly (with `disc2.bin`
+   in Disc 2's):
 
    ```
    FILE "disc1.bin" BINARY

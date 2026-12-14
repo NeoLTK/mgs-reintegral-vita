@@ -253,6 +253,8 @@ target_link_options(mgs_vita PRIVATE
     "-Wl,--wrap=Psyz_KernelVBlank"
     "-Wl,--wrap=Psyz_KernelPoll"
     "-Wl,--wrap=Psyz_VideoVSync"
+    # vita_main.c: the disc images under either spelling (disc1, disk1)
+    "-Wl,--wrap=fopen"
     # vita_log.c: log writes go through a background thread
     "-Wl,--wrap=_write_r")
 set_property(TARGET mgs_vita APPEND PROPERTY LINK_DEPENDS ${GEN}/mgs_overlays.ld)

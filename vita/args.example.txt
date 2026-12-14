@@ -4,7 +4,7 @@
 # with spaces; # starts a comment until the end of the line.
 #
 # Without --disc, the port reads ux0:data/mgs/disc1.cue (and disc2.cue if it
-# exists). The .cue must contain exactly:
+# exists; disk1 and disk2 work too). The .cue must contain exactly:
 #   FILE "disc1.bin" BINARY
 #     TRACK 01 MODE2/2352
 #       INDEX 01 00:00:00
