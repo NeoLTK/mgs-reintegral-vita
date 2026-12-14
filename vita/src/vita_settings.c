@@ -23,6 +23,8 @@ int vita_camera_view;
 int vita_camera_follow = 1;
 int vita_camera_height;
 int vita_camera_speed = 2;
+int vita_aim_speed = 5;
+int vita_twin_stick;
 int vita_double_tap;
 int vita_touch_deadzone = 1;
 int vita_fast_codec;
@@ -62,6 +64,8 @@ const VitaSetting vita_settings[SET_COUNT] = {
                     {"V1 Classic", "V2 No limit", "V3 Recentre", "V4 Smooth", "V5 Fluid"}},
     [SET_HEIGHT] = {"Camera height", "--vita-camera-height=", from0, 3, 0, &vita_camera_height, 0,
                     {"Head", "Smooth", "Steady"}},
+    [SET_TWIN_STICK] = {"Twin-stick aim", "--vita-twin-stick-aim", NULL, 2, 0, &vita_twin_stick, 0,
+                        OFF_ON},
     [SET_DOUBLE_TAP] = {"Double tap", "--vita-double-tap", NULL, 2, 0, &vita_double_tap, 0, OFF_ON},
 
     ACTION(VITA_FIRE, "Fire / grab", "fire"),
@@ -75,6 +79,8 @@ const VitaSetting vita_settings[SET_COUNT] = {
     ACTION(VITA_CODEC, "Codec", "codec"),
     [SET_TPS_SPEED] = {"Stick speed", "--vita-camera-speed=", from1, 4, 1, &vita_camera_speed, 1,
                        {"Slow", "Normal", "Fast", "Very fast"}},
+    [SET_FPS_SPEED] = {"Stick speed", "--vita-aim-speed=", from1, 5, 4, &vita_aim_speed, 1,
+                       {"Slow", "Normal", "Fast", "Very fast", "Same as TPS"}},
 
     [SET_DEAD_ZONE] = {"Touch dead zone", "--vita-touch-deadzone=", from0, 4, 1,
                        &vita_touch_deadzone, 0, {"Off", "Small", "Medium", "Large"}},
@@ -125,7 +131,7 @@ const VitaPage vita_pages[VITA_PAGES] = {
                          SET_AUTOSAVE},
                         5},
     [VITA_PAGE_TPS_MODE] = {"TPS mode", "TPS mode", VITA_PAGE_ROOT,
-                            {SET_VIEW, SET_FOLLOW, SET_HEIGHT, SET_DOUBLE_TAP}, 4},
+                            {SET_VIEW, SET_FOLLOW, SET_HEIGHT, SET_TWIN_STICK, SET_DOUBLE_TAP}, 5},
     [VITA_PAGE_CONTROLS] = {"Controls", "Controls", VITA_PAGE_ROOT,
                             {VITA_ROW_PAGE(VITA_PAGE_TPS), VITA_ROW_PAGE(VITA_PAGE_FPS),
                              SET_DEAD_ZONE, SET_FAST_CODEC},
@@ -133,7 +139,7 @@ const VitaPage vita_pages[VITA_PAGES] = {
     [VITA_PAGE_TPS] = {"TPS view", "Controls - TPS view", VITA_PAGE_CONTROLS,
                        {KEY_ROWS(SET_TPS_KEYS), SET_TPS_SPEED}, VITA_ACTIONS + 1},
     [VITA_PAGE_FPS] = {"FPS view", "Controls - FPS view", VITA_PAGE_CONTROLS,
-                       {KEY_ROWS(SET_FPS_KEYS)}, VITA_ACTIONS},
+                       {KEY_ROWS(SET_FPS_KEYS), SET_FPS_SPEED}, VITA_ACTIONS + 1},
     [VITA_PAGE_GRAPHICS] = {"Graphics", "Graphics", VITA_PAGE_ROOT,
                             {SET_ASPECT, SET_SCALE, SET_GEOMETRY, SET_TEXTURES, SET_THIN_FACES,
                              SET_GPU_THREAD},
@@ -215,8 +221,13 @@ void Vita_SettingStep(int* values, int which, int step) {
 }
 
 const char* Vita_SettingNeeds(const int* values, int which) {
-    if (which == SET_FOLLOW || which == SET_HEIGHT || which == SET_TPS_SPEED) {
-        return values[SET_VIEW] ? NULL : "a TPS view";
+    bool third_person = values[SET_VIEW] != 0;
+    if (which == SET_FOLLOW || which == SET_HEIGHT || which == SET_TWIN_STICK ||
+        which == SET_TPS_SPEED || which == SET_FPS_SPEED) {
+        if (!third_person) {
+            return "a TPS view";
+        }
+        return which == SET_FPS_SPEED && !values[SET_TWIN_STICK] ? "twin-stick aim" : NULL;
     }
     if (which == SET_THIN_FACES) {
         return values[SET_GEOMETRY] ? NULL : "subpixel geometry";

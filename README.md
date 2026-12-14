@@ -27,7 +27,8 @@ kept in [README.upstream.md](README.upstream.md).
   other one
 - The key of each action is your choice, a button, a side of the screen or of
   the rear touchpad, and can differ in first person
-- An experimental third-person camera
+- An experimental third-person camera, and with it twin-stick aiming: the
+  right stick aims while the left one moves Snake
 - Optional precise geometry, as PGXP does in PS1 emulators: models without the
   PS1's polygon jitter and texture warping (see [Precise geometry](#precise-geometry))
 
@@ -82,8 +83,8 @@ pages hold what the port adds:
 
 | Page | Settings |
 | --- | --- |
-| **TPS mode** | The view (the original cameras, or third person near or far), its follow and height, the double taps |
-| **Controls** | A page for the **TPS view** and one for the **FPS view**: the key of each action; the first one also has the speed of the right stick. Then the touch dead zone and the fast Codec |
+| **TPS mode** | The view (the original cameras, or third person near or far), its follow and height, the twin-stick aim, the double taps |
+| **Controls** | A page for the **TPS view** and one for the **FPS view**: the key of each action, the speed of the right stick. Then the touch dead zone and the fast Codec |
 | **Graphics** | Aspect ratio, internal resolution, subpixel geometry, perspective textures, thin faces, render thread |
 | **Sound** | Where the sound is mixed, and its latency |
 
@@ -245,12 +246,13 @@ Options → Controls or in the pause menu, SETTINGS → CONTROLS:
   that thumb on the front screen. Touches that start on the very edges of the
   screen are ignored (Touch dead zone), so a thumb on a stick does not press
   them.
-- **TPS view, FPS view:** the keys are set once for when Snake is seen from
-  outside, by the original cameras or the third-person one, and once for when
-  the game looks through his eyes (first person, the scope, the camera, the
-  Stinger, the PSG1). The second set follows the first until changed: R can
-  change weapons outside and fire in first person. A key held while the view
-  changes keeps what it did until it is released.
+- **TPS view, FPS view:** the keys and the speed of the right stick are set
+  once for when Snake is seen from outside, by the original cameras or the
+  third-person one, and once for when the game looks through his eyes (first
+  person, the scope, the camera, the Stinger, the PSG1). The second set follows
+  the first until changed: R can change weapons outside and fire in first
+  person. A key held while the view changes keeps what it did until it is
+  released.
 - **The game's own menus** (title, Codec, saves, options) keep the original
   buttons, whatever the keys. The button types A, B and C of the game's options
   apply to the actions whose key was not changed.
@@ -264,6 +266,20 @@ Options → Controls or in the pause menu, SETTINGS → CONTROLS:
   for the torture, on the rope down the tower, in the jeep of the escape), the
   game's own camera stays. The scenery was built for the original cameras:
   expect holes and missing walls.
+- **Twin-stick aim** (off by default; Options → TPS mode): with the
+  third-person camera, the game's first-person views (holding Triangle, the
+  scope, the camera, the Stinger, the PSG1) start where that camera looks
+  rather than where Snake faces. The right stick aims, and the left stick
+  moves Snake forwards, backwards and sideways without turning him, which the
+  original game does not have: slower than he runs, slower again when
+  crouched, at a crawl when he lies down (as he does to fire the PSG1). Walls
+  stop him and he falls off edges, as when he runs. The D-pad aims in the
+  game's own steps. Closing the weapon window on the PSG1 in use reloads it,
+  as in the game, but does not start the aim over. Back in third person, the
+  camera looks where he aimed, and with the left stick still held he goes on
+  running without a stop. In a duct, back against a wall and with the original
+  cameras, aiming stays the original game's: the left stick aims and Snake
+  stays in place.
 - **Double tap** (off by default; Options → TPS mode): in game, two taps on
   the left of the front screen's centre go to the next view, on its right to
   the next follow of the third-person camera; with the original cameras both

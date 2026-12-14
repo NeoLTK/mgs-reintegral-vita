@@ -64,6 +64,11 @@ static const char* const setting_help[SET_COUNT][5] = {
          "His eyes' height, smoothed: most of the bobbing goes, the rest follows a little late.",
          "The floor under Snake, plus his eyes' height smoothed over half a second: no bobbing,"
          " stairs followed at once, crouching eased."},
+    [SET_TWIN_STICK] =
+        {"First-person views are the original game's: they start where Snake faces, the left"
+         " stick aims and he stands still.",
+         "In first person (Triangle, scope, Stinger, PSG1...), the aim starts where the camera"
+         " looks, the right stick aims and the left one moves Snake."},
     [SET_DOUBLE_TAP] =
         {"Double taps on the screen do nothing; the pause menu still changes the view.",
          "In game, a double tap on the left of the screen's centre changes the view, on its"
@@ -73,6 +78,12 @@ static const char* const setting_help[SET_COUNT][5] = {
          "The right stick's normal speed for the third-person camera.",
          "The right stick turns the third-person camera faster (150%).",
          "The right stick turns the third-person camera twice as fast."},
+    [SET_FPS_SPEED] =
+        {"The right stick aims slowly (60%).",
+         "The right stick's normal aiming speed.",
+         "The right stick aims faster (150%).",
+         "The right stick aims twice as fast.",
+         "The right stick aims at the speed chosen for the third-person camera."},
     [SET_DEAD_ZONE] =
         {"The screen's touch zones work right up to its edges.",
          "Touches that start on the edges of the screen (3.5 mm) do nothing: a thumb on a stick"
@@ -120,7 +131,8 @@ static const char* const setting_help[SET_COUNT][5] = {
 };
 
 static const char* const page_help[VITA_PAGES] = {
-    [VITA_PAGE_TPS_MODE] = "An experimental camera behind Snake instead of the original ones.",
+    [VITA_PAGE_TPS_MODE] = "An experimental camera behind Snake instead of the original ones, and"
+                           " aiming with both sticks.",
     [VITA_PAGE_CONTROLS] = "The key of each of the game's actions, in each view: a button, a side"
                            " of the screen or of the rear touchpad.",
     [VITA_PAGE_TPS] = "The keys while Snake is seen from outside, by the original cameras or the"
@@ -866,6 +878,18 @@ static void KeyAnswer(int key) {
     asking = -1;
 }
 
+/* a setting's value; one that says "Same as TPS" with what that is */
+static const char* ValueName(int row) {
+    static char text[48];
+    const VitaSetting* s = &vita_settings[row];
+    if (row != SET_FPS_SPEED || values[row] != vita_settings[SET_TPS_SPEED].count) {
+        return s->names[values[row]];
+    }
+    snprintf(text, sizeof(text), "%s (%s)", s->names[values[row]],
+             vita_settings[SET_TPS_SPEED].names[values[SET_TPS_SPEED]]);
+    return text;
+}
+
 /* an action's key, and the button that asks for another; dimmer, with where
  * it comes from, when it is the TPS view's */
 static void DrawKey(int row, int right, int cy, bool sel) {
@@ -906,7 +930,7 @@ static void DrawRow(int i) {
     } else if (Vita_IsKeySetting(row)) {
         DrawKey(row, right, cy, sel);
     } else {
-        const char* value = vita_settings[row].names[values[row]];
+        const char* value = ValueName(row);
         int x = right - 20 - TextWidth(value, face, FS_ROW);
         DrawText(x, cy + 8, value, idle ? C_IDLE : sel ? C_ACCENT : C_TEXT, face, FS_ROW);
         if (sel) {

@@ -38,12 +38,12 @@ enum {
 
 enum {
     /* the third-person mode */
-    SET_VIEW, SET_FOLLOW, SET_HEIGHT, SET_DOUBLE_TAP,
+    SET_VIEW, SET_FOLLOW, SET_HEIGHT, SET_TWIN_STICK, SET_DOUBLE_TAP,
     /* the actions' keys (SET_TPS_KEYS + VITA_FIRE...) seen from outside, then in
      * first person */
     SET_TPS_KEYS, SET_FPS_KEYS = SET_TPS_KEYS + VITA_ACTIONS,
-    /* the right stick's speed */
-    SET_TPS_SPEED = SET_FPS_KEYS + VITA_ACTIONS,
+    /* the stick's speed in each */
+    SET_TPS_SPEED = SET_FPS_KEYS + VITA_ACTIONS, SET_FPS_SPEED,
     /* both views' */
     SET_DEAD_ZONE, SET_FAST_CODEC,
     /* graphics */
@@ -148,6 +148,9 @@ extern int vita_camera_view;    /* 0 the game's cameras, 1 third person, 2 farth
 extern int vita_camera_follow;  /* 1..5: classic, no limit, recentre, smooth, fluid */
 extern int vita_camera_height;  /* 0 the head, 1 smooth, 2 steady */
 extern int vita_camera_speed;   /* 1..4: 60, 100, 150, 200 % */
+extern int vita_aim_speed;      /* the same for the aim, 5: the camera's speed */
+extern int vita_twin_stick;     /* aiming in third person: the right stick aims, the left one
+                                   moves Snake */
 extern int vita_double_tap;     /* double taps on the front screen change the view */
 extern int vita_touch_deadzone; /* 0..3: the screen's edges that hold nothing (vita_input.c) */
 extern int vita_fast_codec;     /* Triangle held runs through a Codec call (menu/radio.c) */

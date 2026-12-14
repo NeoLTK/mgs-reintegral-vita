@@ -39,7 +39,7 @@ index d67d70aee35ad39190a0b2f6a5a1a77b90d2adc1..b430af87dc595df7210cebc37cc2f42c
                  zone = &control->map->hzd->def->zones[ addr2 ];
                  work->control.mov.vx = zone->x;
 diff --git a/source/chara/snake/sna_init.c b/source/chara/snake/sna_init.c
-index 61985eac1c46f9599a41b74e691665d6e9634b94..d1e9f3fe5a2a891c9dbbe2e579b68195ae934344 100644
+index 61985eac1c46f9599a41b74e691665d6e9634b94..70199bbca48325aa09f413575fa05b95f1926787 100644
 --- a/source/chara/snake/sna_init.c
 +++ b/source/chara/snake/sna_init.c
 @@ -25,6 +25,9 @@
@@ -47,7 +47,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..d1e9f3fe5a2a891c9dbbe2e579b68195
  #include "mgs_player.h"
  #endif
 +#ifdef __vita__
-+extern CONTROL *vita_snake_control; /* game/camera.c: the third-person view follows it */
++#include <math.h>
 +#endif
  
  SnaInitWork *SECTION(".sbss") sna_800ABBA0;
@@ -67,7 +67,57 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..d1e9f3fe5a2a891c9dbbe2e579b68195
  void *dword_8009EEA4[] = {
      sna_anim_idle_8005275C,
      sna_anim_crouch_800527DC,
-@@ -1918,7 +1929,7 @@ static inline int sna_weapon_switching_helper2_800511BC(SnaInitWork *work, int c
+@@ -312,6 +323,49 @@ SVECTOR svector_800AB7FC = {0, 0, -300, 0};
+ #define SET                 work->actpack->attack->aim
+ #define DispEmpty( work ) (work->field_9A0 = 4)
+ 
++#ifdef __vita__
++/* Aiming in the third-person mode (game/camera.c, Vita_TpsAiming). */
++static int vita_aim_from_view; /* this aim began where the third-person camera looked */
++static int vita_aim_lying;     /* he lies down for one, that camera still shown */
++
++/* Snake turned at once to where the third-person camera looks, for an aim that
++   starts now and may go up and down this far from level (from the floor's
++   slope when he lies on it); his eyes' direction too, which the camera reads
++   before his next move. 0, and nothing changed, when another view is shown. */
++static int VitaAimFromView(SnaInitWork *work, int up, int down)
++{
++    int level = work->field_A26_stance == GROUND ? work->field_A2A : 0;
++    int min = level - up, max = level + down;
++    int yaw, pitch;
++
++    min = min < dword_800ABBDC ? dword_800ABBDC : min;
++    max = max > dword_800ABBD4 ? dword_800ABBD4 : max;
++    if (!Vita_TpsLooks(&work->control, min, max, &yaw, &pitch))
++    {
++        return 0;
++    }
++    work->control.turn.vx = work->control.rot.vx = pitch;
++    work->control.turn.vy = work->control.rot.vy = yaw;
++    GM_SnakeCamera.rotate2 = work->control.rot;
++    vita_aim_from_view = 1;
++    return 1;
++}
++
++/* The look of Triangle in that mode: it starts with the camera's tilt and
++   keeps the one it is given, as the other aims do. The game's follows the
++   stick's tilt and is level again as soon as the stick is. */
++static int VitaLookKeepsPitch(SnaInitWork *work)
++{
++    if (!Vita_AimPad())
++    {
++        return 0;
++    }
++    work->field_9D0[0] = 1;                        /* by speed */
++    work->field_9D0[5] = work->field_9D0[6] = 32;  /* as it turns */
++    return 1;
++}
++#endif
++
+ void sub_8004EB74(SnaInitWork *work)
+ {
+     if (GM_Camera.first_person == 0)
+@@ -1918,7 +1972,7 @@ static inline int sna_weapon_switching_helper2_800511BC(SnaInitWork *work, int c
      work->field_926 = 0;
      work->field_924 = 0;
      work->field_908_weapon_actor = pWeaponActor;
@@ -76,7 +126,735 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..d1e9f3fe5a2a891c9dbbe2e579b68195
  
      return 0;
  }
-@@ -8260,6 +8271,12 @@ static void Die(SnaInitWork *work)
+@@ -1926,6 +1980,9 @@ static inline int sna_weapon_switching_helper2_800511BC(SnaInitWork *work, int c
+ void sna_weapon_switching_800511BC(SnaInitWork *work, int callback)
+ {
+     int temp_s1_2;
++#ifdef __vita__
++    int keeps_aiming;
++#endif
+ 
+     if (GM_Weapon != work->field_91C_weapon_idx)
+     {
+@@ -1947,6 +2004,15 @@ void sna_weapon_switching_800511BC(SnaInitWork *work, int callback)
+         return;
+     }
+ 
++#ifdef __vita__
++    /* the window closes on the PSG-1 he already aims with: the game loads it
++       again, as any weapon with a magazine, and starts the aim over, which
++       raises his head for a moment and levels the rifle */
++    keeps_aiming = GM_Weapon == WP_Rifle && work->field_91C_weapon_idx == WP_Rifle &&
++                   work->field_9B8_fn_anim == &sna_anim_psg1_80056DDC &&
++                   work->field_A3A >= 4 && Vita_TpsAiming();
++#endif
++
+     if (sna_weapon_switching_helper2_800511BC(work, callback) < 0)
+     {
+         return;
+@@ -1955,6 +2021,16 @@ void sna_weapon_switching_800511BC(SnaInitWork *work, int callback)
+     temp_s1_2 = work->field_920_tbl;
+     GM_WeaponChanged = 0;
+ 
++#ifdef __vita__
++    if (keeps_aiming)
++    {
++        /* what that start also did: his hands are steady again */
++        work->field_A38_local_data = 0;
++        SetAction_8004E22C(work, SET, 4);
++        return;
++    }
++#endif
++
+     if (temp_s1_2 & 0x200)
+     {
+         sub_8004EB74(work);
+@@ -2071,6 +2147,13 @@ void sna_800515BC(SnaInitWork *work, int a2)
+     {
+         pfnEquip = *ppfnEquip;
+ 
++#ifdef __vita__
++        if ( (itemType & 2) != 0 ) /* the scope, the camera: they keep the direction they start with */
++        {
++            VitaAimFromView(work, 1023, 1023);
++        }
++#endif
++
+         if ( (GM_Item == 2) || (GM_Item == 3) || (GM_Item == 4) )
+         {
+             pItemActor = pfnEquip(&work->control, &work->body, 0);
+@@ -2316,6 +2399,15 @@ void sna_80051DA0(SnaInitWork *work)
+     short var_a0;
+     short var_a2;
+ 
++#ifdef __vita__
++    int aim_pad = Vita_AimPad();
++
++    if (aim_pad < 0)
++    {
++        return; /* the left stick, still: it moves him in this mode */
++    }
++#endif
++
+     // status is passed using the wrong type here
+     GM_CheckShukanReverse((unsigned short *)&status);
+     GM_CheckShukanReverseAnalog(&ldy);
+@@ -2342,7 +2434,11 @@ void sna_80051DA0(SnaInitWork *work)
+ 
+     if (work->field_A26_stance == GROUND)
+     {
++#ifdef __vita__
++        if (work->field_91C_weapon_idx == WP_Rifle || aim_pad != 0) /* by speed: from the floor's slope too */
++#else
+         if (work->field_91C_weapon_idx == WP_Rifle)
++#endif
+         {
+             temp_v0 = work->field_A2A;
+             var_s1 += temp_v0;
+@@ -2369,6 +2465,15 @@ void sna_80051DA0(SnaInitWork *work)
+     var_a2 = 1;
+     var_a0 = 1;
+ 
++#ifdef __vita__
++    if (aim_pad != 0 && (temp_a1 & 0xff) && (status & (PAD_UP | PAD_DOWN)))
++    {
++        int step = Vita_AimStep(1, work->field_9B0_pad_ptr->left_dy,
++                                temp_s4[(status & PAD_UP) ? 5 : 6]);
++        var_s0 += (status & PAD_UP) ? -step : step;
++    }
++    else
++#endif
+     if (status & PAD_UP)
+     {
+         if (temp_a1 & 0xff)
+@@ -2415,12 +2520,27 @@ void sna_80051FD0(SnaInitWork *work)
+ 
+     short_arr = work->field_9D0;
+     uVar2 = work->field_9B0_pad_ptr->status;
++#ifdef __vita__
++    if (Vita_AimPad() < 0)
++    {
++        return; /* the left stick, still: it moves him in this mode */
++    }
++#endif
+     if ((uVar2 & (PAD_LEFT | PAD_RIGHT)) != 0)
+     {
+         iVar1 = work->control.turn.vy;
+         uVar3 = sna_check_flags1_8004E31C(work, SNA_FLAG1_UNK15);
+         sVar4 = 1;
+         sVar5 = 1;
++#ifdef __vita__
++        if (Vita_AimPad() > 0 && (uVar3 & 0xff) != 0)
++        {
++            int step = Vita_AimStep(0, work->field_9B0_pad_ptr->left_dx,
++                                    short_arr[(uVar2 & PAD_LEFT) ? 8 : 7]);
++            iVar1 += (uVar2 & PAD_LEFT) ? step : -step;
++        }
++        else
++#endif
+         if (uVar2 & PAD_LEFT)
+         {
+             if ((uVar3 & 0xff) != 0)
+@@ -2490,8 +2610,19 @@ void sna_fn_80052120(SnaInitWork *work, int time)
+                 return;
+             }
+ 
++#ifdef __vita__
++            if (VitaLookKeepsPitch(work))
++            {
++                sna_80051DA0(work);
++                sna_80051FD0(work);
++                sna_8004EB14(work); /* the game's speeds again */
++            }
++            else
++#endif
++            {
+             sna_80051DA0(work);
+             sna_80051FD0(work);
++            }
+ 
+             if ((press & PAD_CROSS) != 0)
+             {
+@@ -2662,6 +2793,14 @@ void sna_fn_800525F8(SnaInitWork *work, int time)
+         }
+         work->control.turn.vx = 0;
+     }
++#ifdef __vita__
++    else if (VitaLookKeepsPitch(work))
++    {
++        sna_80051DA0(work);
++        sna_80051FD0(work);
++        sna_8004EB14(work);
++    }
++#endif
+     else
+     {
+         sna_80051DA0(work);
+@@ -5444,6 +5583,20 @@ void sna_anim_psg1_80056DDC(SnaInitWork *work, int time)
+     if (work->field_A3A < 3)
+     {
+         GM_SetPlayerStatusFlag(PLAYER_MENU_DISABLE);
++#ifdef __vita__
++        {
++            /* the third-person view stays while he lies down, turning to
++               where it looks (game/camera.c, TpsMode) */
++            int yaw, pitch;
++
++            vita_tps_lying = 1;
++            if (Vita_TpsLooks(&work->control, -1023, 1023, &yaw, &pitch))
++            {
++                work->control.turn.vy = yaw;
++                vita_aim_lying = 1;
++            }
++        }
++#endif
+     }
+ 
+     switch (work->field_A3A)
+@@ -5496,6 +5649,9 @@ void sna_anim_psg1_80056DDC(SnaInitWork *work, int time)
+         GM_ClearPlayerStatusFlag(PLAYER_MENU_DISABLE | PLAYER_SQUAT);
+         sna_clear_invuln_8004F2EC(work);
+         work->control.turn.vx = work->field_A2A;
++#ifdef __vita__
++        VitaAimFromView(work, 0x78, 0x78); /* the limits of its aim, below */
++#endif
+         SetAction_8004E22C(work, SET, 4);
+         work->field_A3A = 4;
+         break;
+@@ -5528,6 +5684,9 @@ void sna_anim_stinger_800570C0(SnaInitWork *work, int time)
+         work->field_A26_stance = STAND;
+         GM_ClearPlayerStatusFlag(PLAYER_MENU_DISABLE | PLAYER_GROUND |
+                                           PLAYER_SQUAT);
++#ifdef __vita__
++        VitaAimFromView(work, 0x200, 0x200); /* the limits of its aim, OP_ShootStinger */
++#endif
+     }
+ }
+ 
+@@ -6171,6 +6330,12 @@ void sna_anim_psg1_helper_80057FD4(SnaInitWork* work, int time)
+         {
+             work->field_A44.pad = 0;
+             work->field_A52 = dpad_status;
++#ifdef __vita__
++            if ( Vita_AimPad() > 0 && sna_check_flags1_8004E31C(work, SNA_FLAG1_UNK15) )
++            {
++                val = 3; /* a stick's tilt gives the speed: no slower frame when it comes across */
++            }
++#endif
+         }
+ 
+         pShortArr = work->field_9D0;
+@@ -7684,6 +7849,26 @@ static inline void sna_init_main_logic_helper6_800596FC(SnaInitWork *work)
+         {
+             sub_8004EB74(work);
+             GM_SetPlayerStatusFlag(PLAYER_NORMAL_WATCH);
++#ifdef __vita__
++            /* not while he lies knocked down: his head gives the direction */
++            if ((work->field_9CC_anim_update_fn_1p == &sna_fn_80052120 ||
++                 work->field_9CC_anim_update_fn_1p == &sna_fn_800525F8 ||
++                 work->field_9CC_anim_update_fn_1p == &sub_8005230C) &&
++                VitaAimFromView(work, 320, 400) &&
++                (work->field_9CC_anim_update_fn_1p == &sub_8005230C ||
++                 work->field_9B8_fn_anim == &sna_anim_wall_idle_and_c4_80052A5C ||
++                 work->field_9B8_fn_anim == &sna_anim_wall_crouch_80052CCC))
++            {
++                /* he has just come against a wall, or does in this very frame,
++                   and the third-person view is still the one shown: he leaves
++                   it (as in sub_8005230C), the lean would turn him away from
++                   where that view looks */
++                GM_ClearPlayerStatusFlag(PLAYER_CAUTION);
++                work->field_A28 = 450;
++                sna_start_anim_8004E1F4(work, dword_8009EEA4[work->field_A26_stance]);
++                GM_ExitBehindCamera();
++            }
++#endif
+         }
+     }
+     else
+@@ -7866,6 +8051,18 @@ void sna_init_main_logic_800596FC(SnaInitWork *work)
+     }
+     else
+     {
++#ifdef __vita__
++        if ( Vita_AimPadLate() )
++        {
++            /* he has just put away what he aimed with: what the pad still has
++               is the right stick's aim, not a way to walk */
++            work->field_9B0_pad_ptr->dir = -1;
++            work->field_9B0_pad_ptr->analog = 0;
++            work->field_9B0_pad_ptr->status &= ~(PAD_LEFT | PAD_DOWN | PAD_RIGHT | PAD_UP);
++            work->field_9B0_pad_ptr->press &= ~(PAD_LEFT | PAD_DOWN | PAD_RIGHT | PAD_UP);
++            sna_clear_flags1_8004E308(work, SNA_FLAG1_UNK15);
++        }
++#endif
+         work->field_9C8_anim_update_fn_3p(work, frame);
+     }
+ 
+@@ -7995,6 +8192,357 @@ static inline void sna_act_helper2_8005AD10(SnaInitWork *work)
+     }
+ }
+ 
++#ifdef __vita__
++/* Aiming in the third-person mode, the left stick moves Snake in the four
++   directions: forward is where he aims. The game never moved him in these
++   views: he stands, crouches or lies in the pose of his aim, which the player
++   does not see, and his step is the one added here. The next frame applies it
++   with the walls, the floors and the traps as any other (game/object.c
++   GM_ActMotion, game/control.c GM_ActControl). */
++#define AIM_WALK_STAND   72  /* units a game frame at full tilt (he runs at 108) */
++#define AIM_WALK_BOX     60  /* under a cardboard box (86) */
++#define AIM_WALK_SQUAT   44
++#define AIM_WALK_PRONE   26  /* as he crawls */
++#define AIM_WALK_SPEED   3   /* a third of the gap to the speed wanted each frame */
++#define AIM_WALK_ON      12  /* frames at most for the run to take over after the aim */
++#define AIM_WALK_STRIDE  82  /* units for each frame of his run, 17 of them for two steps */
++#define AIM_RIFLE_AHEAD  850 /* lying, his eyes are 700 ahead of him: room kept before a wall */
++#define HASH_DUCT        0x73D2 /* the trap at a duct's entrance, sna_80050440 */
++
++static int   walk_aiming;        /* aiming that way in the last frame */
++static int   walk_rest;          /* the stick must come back to rest first */
++static int   walk_on;            /* the aim is over: frames he may still walk on */
++static int   walk_on_x, walk_on_z; /* that walk's last step */
++static int   walk_moves;         /* PLAYER_MOVE is ours */
++static int   walk_chest;         /* it was, in this aim */
++static float walk_x, walk_z;     /* his speed, units a frame */
++static float walk_left_x, walk_left_z; /* what whole units leave */
++static float walk_phase;         /* his steps: the frame of the run */
++static int   walk_frame;
++static int   walk_last_x, walk_last_z; /* where he was */
++static int   walk_duct;          /* in a duct's entrance, 2 since the aim began */
++static float walk_duct_x, walk_duct_z; /* the way he went in */
++
++int Vita_AimWalking(void)
++{
++    return walk_moves;
++}
++
++/* how fast he may walk in what he is doing, 0 not at all */
++static int VitaWalkSpeed(SnaInitWork *work)
++{
++    TSnakeFunction aim = work->field_9CC_anim_update_fn_1p;
++    TSnakeFunction anim = work->field_9B8_fn_anim;
++
++    if (sna_check_flags1_8004E31C(work, SNA_FLAG1_UNK16 | SNA_FLAG1_UNK24 |  /* leaning, falling */
++                                        SNA_FLAG1_UNK26 | SNA_FLAG1_UNK28) || /* led by a scene */
++        GM_CheckPlayerStatusFlag(PLAYER_ACT_ONLY | PLAYER_DAMAGED | PLAYER_DOWNED) ||
++        ((GM_GameStatus & STATE_PADMASK) && !(GV_PadMask & PAD_UDLR)))
++    {
++        return 0;
++    }
++    if (aim == &sna_fn_800525F8)
++    {
++        return AIM_WALK_BOX;
++    }
++    if (aim == &sna_anim_psg1_helper_80057FD4)
++    {
++        return work->field_A3A >= 4 ? AIM_WALK_PRONE : 0;
++    }
++    if (aim == &sna_fn_80052120 || aim == &OP_ShootStinger ||
++        anim == &sna_anim_scope_80055334 || anim == &sna_anim_jpegcam_800553CC)
++    {
++        return work->field_A26_stance == STAND ? AIM_WALK_STAND
++             : work->field_A26_stance == GROUND ? AIM_WALK_PRONE : AIM_WALK_SQUAT;
++    }
++    return 0;
++}
++
++static int VitaInDuctEntrance(SnaInitWork *work)
++{
++    int i;
++
++    for (i = 0; i < work->control.evt.n_inside; i++)
++    {
++        if (work->control.evt.inside[i] == HASH_DUCT)
++        {
++            return 1;
++        }
++    }
++    return 0;
++}
++
++/* Lying with the PSG-1 near a wall, his eyes would be behind it. How much
++   farther he may go towards where he aims; negative, he has to back off. */
++static int VitaRifleRoom(SnaInitWork *work)
++{
++    SVECTOR rot, ahead, line[2];
++    int     length;
++
++    rot.vx = work->field_A2A;
++    rot.vy = work->control.rot.vy;
++    rot.vz = 0;
++    GV_DirVec3(&rot, AIM_RIFLE_AHEAD + AIM_WALK_PRONE, &ahead);
++    line[0] = work->control.mov;
++    line[0].vy = work->control.levels[0] + 350;
++    GV_AddVec3(&line[0], &ahead, &line[1]);
++    length = sna_line_check(line, work->control.map->hzd, HZD_CHK_SEGMENT, SEGMENT_ATR);
++    return length < 0 ? AIM_WALK_PRONE : length - AIM_RIFLE_AHEAD;
++}
++
++/* The game lets a step into the walls, then puts him back out of them
++   (game/control.c CheckNear): in a corner he trembles between the two, which
++   the view from his eyes would show. What goes into a wall is taken off his
++   speed before. */
++static void VitaWalkAlongWalls(SnaInitWork *work)
++{
++    CONTROL *control = &work->control;
++    SVECTOR  from = control->mov, walls[4];
++    float    nx, nz, length, gap, into;
++    int      i, near, n = 0, stopped = 0;
++
++    if (control->r_sphere <= 0)
++    {
++        return;
++    }
++    /* the height the next frame checks them at (Act). Crouched, that is his
++       chest's, then his knees' after the aim, when a low edge would push him
++       back: both */
++    for (i = work->field_A26_stance == GROUND ? GROUND : STAND;
++         i <= work->field_A26_stance; i++)
++    {
++        from.vy = control->levels[0] + HzdHeights_8009EEC4[i];
++        near = HZD_NearHazardCheck(control->map->hzd, &from, control->r_sphere + 2 * AIM_WALK_STAND, HZD_CHK_SEGMENT, control->seg_flag);
++        if (near > 0)
++        {
++            HZD_GetNearVector(&walls[n]);
++            n += near;
++        }
++    }
++    for (i = 0; i < n * 2; i++) /* twice: along the second one may go into the first */
++    {
++        nx = (float)walls[i % n].vx;
++        nz = (float)walls[i % n].vz;
++        length = sqrtf(nx * nx + nz * nz);
++        if (length < 1.0f)
++        {
++            continue;
++        }
++        nx /= length;
++        nz /= length;
++        gap = length - control->r_sphere;
++        into = walk_x * nx + walk_z * nz - (gap > 0.0f ? gap : 0.0f);
++        if (into > 0.01f) /* not what rounding leaves */
++        {
++            if (++stopped > 2)
++            {
++                walk_x = walk_z = 0.0f; /* a corner */
++                break;
++            }
++            walk_x -= into * nx;
++            walk_z -= into * nz;
++        }
++    }
++}
++
++/* his speed as a step of whole units, added to this frame's */
++static void VitaWalkStep(SnaInitWork *work, int *step_x, int *step_z)
++{
++    walk_left_x += walk_x;
++    walk_left_z += walk_z;
++    *step_x = (int)walk_left_x;
++    *step_z = (int)walk_left_z;
++    walk_left_x -= *step_x;
++    walk_left_z -= *step_z;
++    work->control.step.vx += *step_x;
++    work->control.step.vz += *step_z;
++}
++
++/* The aim is put away and the stick still tilted: the game would stand him
++   still, turn him and only then start his run. He walks on meanwhile, until
++   that run is as fast (Act). */
++static void VitaWalkOn(SnaInitWork *work, int just_over)
++{
++    TSnakeFunction anim = work->field_9B8_fn_anim;
++    int   speed = VitaWalkSpeed(work), dir = gSnaMoveDir_800ABBA4;
++    float x, y;
++
++    if (just_over)
++    {
++        Vita_WalkStick(&x, &y); /* his direction was still the aim's stick */
++        dir = x == 0.0f && y == 0.0f ? -1 : 0;
++    }
++    if (walk_on <= 0 || dir < 0 || speed == 0 ||
++        sna_sub_8004E358(work, SNA_FLAG2_UNK5) || /* his weapon drawn */
++        (anim != &sna_anim_idle_8005275C && anim != &sna_anim_run_begin_80053B88 &&
++         anim != &sna_anim_run_8005292C && anim != &sna_anim_prone_idle_800528BC &&
++         anim != &sna_anim_prone_move_800529C0 && anim != &sna_anim_box_idle_800553EC &&
++         anim != &sna_anim_box_move_8005544C))
++    {
++        walk_on = 0;
++        return;
++    }
++    if (!just_over)
++    {
++        walk_x += (speed * (rsin(dir) / 4096.0f) - walk_x) / AIM_WALK_SPEED;
++        walk_z += (speed * (rcos(dir) / 4096.0f) - walk_z) / AIM_WALK_SPEED;
++    }
++    VitaWalkAlongWalls(work);
++    VitaWalkStep(work, &walk_on_x, &walk_on_z);
++}
++
++/* at the end of his frame, once his view and his state are known */
++static void VitaAimWalk(SnaInitWork *work)
++{
++    float x, y, sn, cs, want_x, want_z, tilt, ahead;
++    int   moved_x = work->control.mov.vx - walk_last_x;
++    int   moved_z = work->control.mov.vz - walk_last_z;
++    int   speed, step, yaw, room, rifle;
++
++    walk_last_x = work->control.mov.vx;
++    walk_last_z = work->control.mov.vz;
++
++    yaw = work->control.rot.vy & 0xFFF;
++    sn = rsin(yaw) / 4096.0f;
++    cs = rcos(yaw) / 4096.0f;
++
++    rifle = vita_aim_lying || (work->field_91C_weapon_idx == WP_Rifle && walk_aiming);
++    room = rifle ? VitaRifleRoom(work) : 0;
++    if (room < 0)
++    {
++        if (room < -2) /* still at the limit, not back and forth over it */
++        {
++            step = room < -AIM_WALK_PRONE ? AIM_WALK_PRONE : -room;
++            work->control.step.vx -= (short)(sn * step);
++            work->control.step.vz -= (short)(cs * step);
++        }
++        room = 0;
++    }
++
++    if (!Vita_TpsAiming())
++    {
++        if (walk_aiming && GM_CheckPlayerStatusFlag(PLAYER_INTRUDE))
++        {
++            /* he went into a duct while he looked: the look ends there */
++            GM_ClearPlayerStatusFlag(PLAYER_NORMAL_WATCH);
++        }
++        if (walk_aiming)
++        {
++            walk_on = AIM_WALK_ON;
++        }
++        vita_aim_from_view = 0;
++        VitaWalkOn(work, walk_aiming);
++        walk_aiming = 0;
++        return;
++    }
++    walk_on = 0;
++
++    if (!walk_aiming)
++    {
++        /* the aim starts. He goes on from the speed he had, which eases into
++           the one the stick asks now. Where the aim did not start from the
++           third-person view (his back to a wall), the stick was held for
++           another direction: it comes back to rest first. */
++        walk_aiming = 1;
++        walk_rest = !vita_aim_from_view;
++        walk_x = walk_z = walk_left_x = walk_left_z = 0.0f;
++        if (moved_x * moved_x + moved_z * moved_z < 150 * 150)
++        {
++            walk_x = (float)moved_x;
++            walk_z = (float)moved_z;
++        }
++        walk_phase = 0.0f;
++        walk_frame = 0;
++        walk_duct = VitaInDuctEntrance(work) ? 2 : 0;
++    }
++
++    Vita_WalkStick(&x, &y);
++    if (walk_rest)
++    {
++        walk_rest = x != 0.0f || y != 0.0f;
++        x = y = 0.0f;
++    }
++    speed = VitaWalkSpeed(work);
++    want_x = speed * (-y * sn - x * cs);
++    want_z = speed * (-y * cs + x * sn);
++    walk_x += (want_x - walk_x) / AIM_WALK_SPEED;
++    walk_z += (want_z - walk_z) / AIM_WALK_SPEED;
++    ahead = walk_x * sn + walk_z * cs - room;
++    if (rifle && ahead > 0.0f)
++    {
++        walk_x -= ahead * sn; /* no farther than that wall allows */
++        walk_z -= ahead * cs;
++    }
++    VitaWalkAlongWalls(work);
++
++    if (work->field_A26_stance == GROUND && work->field_9CC_anim_update_fn_1p == &sna_fn_80052120)
++    {
++        /* the look of Triangle: as if he had been crawling when it started,
++           a duct's entrance takes him in (sna_80050440) */
++        if (work->field_9B8_fn_anim == &sna_anim_prone_idle_800528BC && (want_x != 0.0f || want_z != 0.0f))
++        {
++            work->field_9B8_fn_anim = &sna_anim_prone_move_800529C0;
++            work->field_9C8_anim_update_fn_3p = &sna_fn_800535B8;
++            work->field_9BC_anim_frame = 1; /* not its start, which sets its motion */
++        }
++    }
++    else if (work->field_A26_stance == GROUND)
++    {
++        /* the other aims know nothing of ducts: no farther than the entrance */
++        int inside = VitaInDuctEntrance(work);
++
++        if (inside && !walk_duct)
++        {
++            walk_duct = 1;
++            walk_duct_x = walk_x;
++            walk_duct_z = walk_z;
++        }
++        else if (!inside)
++        {
++            walk_duct = 0;
++        }
++        if (walk_duct == 2 || (walk_duct && walk_x * walk_duct_x + walk_z * walk_duct_z > 0.0f))
++        {
++            walk_x = walk_z = 0.0f;
++        }
++    }
++
++    tilt = sqrtf(walk_x * walk_x + walk_z * walk_z);
++    if (tilt < 1.0f && want_x == 0.0f && want_z == 0.0f)
++    {
++        walk_x = walk_z = walk_left_x = walk_left_z = 0.0f;
++        walk_phase = 0.0f;
++        walk_frame = 0;
++        return;
++    }
++
++    VitaWalkStep(work, &step, &yaw);
++    if (tilt < 8.0f)
++    {
++        return;
++    }
++    walk_moves = 1;
++    GM_SetPlayerStatusFlag(PLAYER_MOVE);
++    if (work->field_A26_stance != GROUND)
++    {
++        /* his steps: the frames of the run the footsteps listen for (enemy/
++           asioto.c, enemy/asiato.c), each one for a single frame */
++        walk_phase += tilt / AIM_WALK_STRIDE;
++        if (walk_phase >= 17.0f)
++        {
++            walk_phase -= 17.0f;
++        }
++        step = (int)walk_phase;
++        dword_800AB9D4 = step == walk_frame ? 1 : step;
++        walk_frame = step;
++        if (work->field_A26_stance == CROUCH && (step == 8 || step == 16))
++        {
++            dword_800AB9D4 = 1; /* crouched, only footprints: no noise */
++        }
++    }
++}
++#endif
++
+ static void Act(SnaInitWork *work)
+ {
+     SVECTOR vec;
+@@ -8006,6 +8554,14 @@ static void Act(SnaInitWork *work)
+ 
+     GM_ClearPlayerStatusFlag(PLAYER_MOVE_WATCH);
+ 
++#ifdef __vita__
++    vita_tps_lying = vita_aim_lying = 0;
++    if ( walk_moves ) /* ours (VitaAimWalk): the game's states set their own */
++    {
++        GM_ClearPlayerStatusFlag(PLAYER_MOVE);
++    }
++#endif
++
+     if ( sna_act_helper_8005AD10(work) )
+     {
+         return;
+@@ -8058,7 +8614,39 @@ static void Act(SnaInitWork *work)
+ 
+     height = (short)work->body.height;
+ 
++#ifdef __vita__
++    vec = work->control.step;
++#endif
+     GM_ActMotion(&work->body);
++#ifdef __vita__
++    if ( walk_aiming && VitaWalkSpeed(work) > 0 )
++    {
++        /* the motion he had when the aim started plays one frame more, the
++           one of a cardboard box to its end: VitaAimWalk took its speed over,
++           so its steps do not add to ours */
++        work->control.step.vx = vec.vx;
++        work->control.step.vz = vec.vz;
++    }
++    else if ( walk_on > 0 )
++    {
++        /* the aim is over: the faster of his walk and of the run that starts */
++        int run_x = work->control.step.vx - vec.vx;
++        int run_z = work->control.step.vz - vec.vz;
++
++        if ( run_x * run_x + run_z * run_z < walk_on_x * walk_on_x + walk_on_z * walk_on_z )
++        {
++            work->control.step.vx = vec.vx;
++            work->control.step.vz = vec.vz;
++            walk_on--;
++        }
++        else
++        {
++            work->control.step.vx -= walk_on_x;
++            work->control.step.vz -= walk_on_z;
++            walk_on = 0;
++        }
++    }
++#endif
+ 
+     if ( sna_sub_8004E358(work, SNA_FLAG2_UNK1) )
+     {
+@@ -8071,6 +8659,18 @@ static void Act(SnaInitWork *work)
+ 
+     level = work->control.levels[0];
+     work->control.hzd_height = HzdHeights_8009EEC4[work->field_A26_stance] + level;
++#ifdef __vita__
++    walk_chest = walk_aiming && (walk_moves || walk_chest);
++    if ( walk_chest && work->field_A26_stance == CROUCH )
++    {
++        /* crouched, he only goes where he could stand: the game checks the
++           walls at the height of his knees, under what he has to crawl. Until
++           the aim ends: the low edge he has just stepped off would push him
++           away as he stops */
++        work->control.hzd_height = HzdHeights_8009EEC4[STAND] + level;
++    }
++    walk_moves = 0;
++#endif
+ 
+     if ( (work->control.skip_flag & CTRL_BOTH_CHECK) && (work->field_798_p_height < 750) )
+     {
+@@ -8169,6 +8769,20 @@ static void Act(SnaInitWork *work)
+ 
+     if ( ((GM_Camera.first_person != 0) && GM_CheckPlayerStatusFlag(PLAYER_NORMAL_WATCH)) || GM_CheckPlayerStatusFlag(PLAYER_INTRUDE) )
+     {
++#ifdef __vita__
++        /* walking as he aims, he may pass from one section of the tower's
++           stairs to the next, 32000 above or below (takabe/rasen.c): his head
++           and his rifle are still where they were last drawn, and the view
++           would start going there */
++        if ( work->field_A60.vy - work->control.mov.vy > 16000 )
++        {
++            work->field_A60.vy -= 32000;
++        }
++        else if ( work->field_A60.vy - work->control.mov.vy < -16000 )
++        {
++            work->field_A60.vy += 32000;
++        }
++#endif
+         GV_NearExp4V(&GM_SnakeCamera.position.vx, &work->field_A60.vx, 3);
+     }
+     else
+@@ -8210,6 +8824,10 @@ static void Act(SnaInitWork *work)
+     {
+         GM_SetPlayerStatusFlag(PLAYER_MOVE_WATCH);
+     }
++
++#ifdef __vita__
++    VitaAimWalk(work);
++#endif
+ }
+ 
+ static void Die(SnaInitWork *work)
+@@ -8260,6 +8878,12 @@ static void Die(SnaInitWork *work)
      {
          GM_PlayerControl = 0;
      }
@@ -89,11 +867,13 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..d1e9f3fe5a2a891c9dbbe2e579b68195
  
      if (GM_PlayerBody == &work->body)
      {
-@@ -8362,13 +8379,21 @@ static inline void InitEmpty(SnaInitWork *work)
+@@ -8362,13 +8986,23 @@ static inline void InitEmpty(SnaInitWork *work)
      work->field_844 = -1;
      work->field_91C_weapon_idx = -2;
  
 +#ifdef __vita__
++    walk_aiming = walk_moves = walk_on = 0; /* another stage's */
++    vita_aim_from_view = vita_tps_lying = vita_aim_lying = 0;
 +    /* set at the end of this function, but what he aims with (the Stinger, the
 +       PSG-1, the scope, the camera) reads it as he takes it (sub_8004EB74),
 +       here when it is in hand as the area loads: address 8, harmless on the
@@ -112,7 +892,7 @@ index 61985eac1c46f9599a41b74e691665d6e9634b94..d1e9f3fe5a2a891c9dbbe2e579b68195
      work->field_A28 = 450;
      work->field_A44 = work->control.mov;
      work->field_A60 = work->control.mov;
-@@ -8514,6 +8539,9 @@ static inline int GetResources(SnaInitWork *work, int name, int where)
+@@ -8514,6 +9148,9 @@ static inline int GetResources(SnaInitWork *work, int name, int where)
      GM_ConfigObjectLight(body, work->light);
  
      GM_PlayerControl = control;
@@ -189,10 +969,82 @@ index c6f0101088ce4736e205292a0b12e44e13cc816d..7d4110d31906d92465e815a4ef386c5e
      GM_PlayerBody = body;
  
 diff --git a/source/equip/jpegcam.c b/source/equip/jpegcam.c
-index febf77fc0dd11f1f5aeda447d57e4d0ccd201c9e..71504b52f6026d970c6d9252cfbc56068b9c1e0d 100644
+index febf77fc0dd11f1f5aeda447d57e4d0ccd201c9e..94fe2de76c89dd54b05b65a248ac83d9e5a8e145 100644
 --- a/source/equip/jpegcam.c
 +++ b/source/equip/jpegcam.c
-@@ -891,7 +891,8 @@ static void JpegcamTakePhoto(Work *work)
+@@ -598,6 +598,10 @@ static void JpegcamProcessInput(Work *work)
+     int     zoom_lim;
+     int     xmin, xmax;
+     int     speed;
++#ifdef __vita__
++    int     speed_across;
++    u_short turning;
++#endif
+ 
+     status = work->pad_data->status;
+     press = work->pad_data->press;
+@@ -605,6 +609,12 @@ static void JpegcamProcessInput(Work *work)
+     GM_CheckShukanReverse(&status);
+     GM_CheckShukanReverse(&press);
+ 
++#ifdef __vita__
++    /* the third-person mode: it turns at once, as the other aims do */
++    turning = Vita_AimPad() > 0 ? status & (PAD_LEFT | PAD_DOWN | PAD_RIGHT | PAD_UP) : 0;
++    work->map = work->control->map; /* he may walk into another one */
++#endif
++
+     if (GV_PauseLevel != 0)
+     {
+         status = 0;
+@@ -635,6 +645,10 @@ static void JpegcamProcessInput(Work *work)
+         press = 0;
+     }
+ 
++#ifdef __vita__
++    status |= turning;
++#endif
++
+     zoom = GM_Camera.zoom;
+ 
+     if (GM_PlayerControl)
+@@ -695,6 +709,14 @@ static void JpegcamProcessInput(Work *work)
+             }
+         }
+ 
++#ifdef __vita__
++        speed_across = speed;
++        if (status & (PAD_DOWN | PAD_UP))
++        {
++            speed = Vita_AimSpeed(1, work->pad_data, speed);
++        }
++#endif
++
+         if (status & (PAD_DOWN | PAD_UP))
+         {
+             if (status & PAD_UP)
+@@ -719,6 +741,9 @@ static void JpegcamProcessInput(Work *work)
+ 
+         if (status & (PAD_LEFT | PAD_RIGHT))
+         {
++#ifdef __vita__
++            speed = Vita_AimSpeed(0, work->pad_data, speed_across);
++#endif
+             if (status & PAD_RIGHT)
+             {
+                 vy -= speed;
+@@ -737,7 +762,11 @@ static void JpegcamProcessInput(Work *work)
+ 
+     zoom_adj = 3200;
+ 
++#ifdef __vita__
++    if ((status & 0xF060) || Vita_AimWalking()) /* walking brings him closer to things too */
++#else
+     if (status & 0xF060)
++#endif
+     {
+         zoom_lim = JpegcamGetZoomLimit(work);
+ 
+@@ -891,7 +920,8 @@ static void JpegcamTakePhoto(Work *work)
      }
      else if (state == 10)
      {
@@ -202,7 +1054,7 @@ index febf77fc0dd11f1f5aeda447d57e4d0ccd201c9e..71504b52f6026d970c6d9252cfbc5606
          {
              --work->state;
          }
-@@ -920,11 +921,11 @@ static void Act(Work *work)
+@@ -920,11 +950,11 @@ static void Act(Work *work)
  
      if (GM_PlayerStatus & PLAYER_SECOND_CONTROLLER)
      {
@@ -216,7 +1068,7 @@ index febf77fc0dd11f1f5aeda447d57e4d0ccd201c9e..71504b52f6026d970c6d9252cfbc5606
      }
  
      if (work->field_98 < 16)
-@@ -1045,7 +1046,7 @@ static void Die(Work *work)
+@@ -1045,7 +1075,7 @@ static void Die(Work *work)
  static int GetResources(Work *work, CONTROL *control, OBJECT *parent)
  {
      work->parent = parent;
@@ -226,10 +1078,83 @@ index febf77fc0dd11f1f5aeda447d57e4d0ccd201c9e..71504b52f6026d970c6d9252cfbc5606
      work->field_5C_ang = work->field_54_vec;
      work->state = 0;
 diff --git a/source/equip/scope.c b/source/equip/scope.c
-index bd3abd4480a0269d48391b476514463bd647417f..63e1eac0e1a9bc33c5f1e3cbd00626e5df69aa98 100644
+index bd3abd4480a0269d48391b476514463bd647417f..13586856df80e0a4dd6d61e9641876af1179f5b2 100644
 --- a/source/equip/scope.c
 +++ b/source/equip/scope.c
-@@ -626,11 +626,11 @@ static void Act(Work *work)
+@@ -187,6 +187,9 @@ static void ManagePadInput(Work *work, unsigned short pad_status)
+     SVECTOR vec;
+     int zoomLevel;
+     int iVar5;
++#ifdef __vita__
++    int iVar5Across;
++#endif
+     int vx;
+     int vy;
+     int vxMin;
+@@ -257,6 +260,14 @@ static void ManagePadInput(Work *work, unsigned short pad_status)
+             }
+         }
+ 
++#ifdef __vita__
++        iVar5Across = iVar5;
++        if ((pad_status & (PAD_UP | PAD_DOWN)) != 0)
++        {
++            iVar5 = Vita_AimSpeed(1, work->old_pad, iVar5);
++        }
++#endif
++
+         if ((pad_status & (PAD_UP | PAD_DOWN)) != 0)
+         {
+             if ((pad_status & PAD_UP) != 0)
+@@ -291,6 +302,9 @@ static void ManagePadInput(Work *work, unsigned short pad_status)
+ 
+         if ((pad_status & (PAD_LEFT | PAD_RIGHT)) != 0)
+         {
++#ifdef __vita__
++            iVar5 = Vita_AimSpeed(0, work->old_pad, iVar5Across);
++#endif
+             if ((pad_status & PAD_RIGHT) != 0)
+             {
+                 pRectOffset[0]++;
+@@ -361,7 +375,12 @@ static void ManageZoom(Work *work, OT_TYPE *ot, int pad_status)
+ 
+     maxZoomLevel = 3200;
+ 
++#ifdef __vita__
++    if ((pad_status & (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT | PAD_CROSS | PAD_CIRCLE)) ||
++        Vita_AimWalking()) /* walking brings him closer to things too */
++#else
+     if (pad_status & (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT | PAD_CROSS | PAD_CIRCLE))
++#endif
+     {
+         maxDistance = GetZoomLimit(work);
+ 
+@@ -601,6 +620,24 @@ static void Act(Work *work)
+         DG_InvisibleObjs(work->object.objs);
+     }
+ 
++#ifdef __vita__
++    work->map = work->control->map; /* he may walk into another one */
++    if ((work->flags & 3) != 3 && Vita_TpsAiming())
++    {
++        /* the third-person mode, until the scope's lines are up: the direction
++           it started with (the camera's; Snake's state gives the floor's slope
++           meanwhile), turning at once as the other aims do */
++        pad_status = 0;
++        work->old_pad = (GM_PlayerStatus & PLAYER_SECOND_CONTROLLER) ? GV_KEY_PAD(1) : GV_KEY_PAD(0);
++        if (Vita_AimPad() > 0)
++        {
++            pad_status = work->old_pad->status;
++            GM_CheckShukanReverse(&pad_status);
++        }
++        ManagePadInput(work, pad_status);
++    }
++#endif
++
+     // Add some delay before showing the HUD of the scope (don't know why it is needed).
+     if (work->hud_delay > 0)
+     {
+@@ -626,11 +663,11 @@ static void Act(Work *work)
  
      if ((GM_PlayerStatus & PLAYER_SECOND_CONTROLLER) != 0)
      {
@@ -243,7 +1168,7 @@ index bd3abd4480a0269d48391b476514463bd647417f..63e1eac0e1a9bc33c5f1e3cbd00626e5
      }
  
      pad_status = work->old_pad->status;
-@@ -799,7 +799,7 @@ static int GetResources(Work *work, CONTROL *control, OBJECT *parent)
+@@ -799,7 +836,7 @@ static int GetResources(Work *work, CONTROL *control, OBJECT *parent)
      InitMovingBarGraph(work);
      InitZoomLevelLine(work->zoom_line[0]);
  
@@ -253,7 +1178,7 @@ index bd3abd4480a0269d48391b476514463bd647417f..63e1eac0e1a9bc33c5f1e3cbd00626e5
      work->field_58 = 0;
      work->field_5E = 2;
 diff --git a/source/game/camera.c b/source/game/camera.c
-index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..43a79d297feb245ed6b04d7a9898e4fdb925b693 100644
+index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..fc1c57a5bbdaa18b09a0317f6c892bca8cf4322c 100644
 --- a/source/game/camera.c
 +++ b/source/game/camera.c
 @@ -18,6 +18,10 @@ STATIC int     SECTION(".sbss") dword_800ABA84; // UNUSED
@@ -284,7 +1209,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..43a79d297feb245ed6b04d7a9898e4fd
          GV_SubVec3(&GM_Camera.position, &svec_800ABA88, &vec);
          GV_AddVec3(&vec, &gUnkCameraStruct2_800B7868.position, &gUnkCameraStruct2_800B7868.position);
  
-@@ -921,6 +935,1167 @@ void GM_PanCamera(SVECTOR *pan)
+@@ -921,6 +935,1332 @@ void GM_PanCamera(SVECTOR *pan)
      GV_AddVec3(&svec_800ABA88, pan, &svec_800ABA88);
  }
  
@@ -322,6 +1247,8 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..43a79d297feb245ed6b04d7a9898e4fd
 +extern int vita_camera_speed;  /* 1..4, 2 by default (--vita-camera-speed=N) */
 +extern int vita_camera_follow; /* 1..5 (--vita-camera-follow=N) */
 +extern int vita_camera_height; /* 0 head, 1 smooth, 2 steady (--vita-camera-height=N) */
++extern int vita_twin_stick;    /* the right stick aims, the left one moves (--vita-twin-stick-aim) */
++extern int vita_aim_speed;     /* as vita_camera_speed, 5 the same as it (--vita-aim-speed=N) */
 +/* non-zero while a scene wants the game's own camera although Snake could
 +   be followed: the elevator panel (game/evpanel.c), which hides him and puts
 +   the camera in front of its buttons (Vita_TpsHold) */
@@ -357,6 +1284,54 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..43a79d297feb245ed6b04d7a9898e4fd
 +
 +static int     tps_active;
 +
++/* The twin-stick aim, a setting of the third-person mode (vita_twin_stick;
++   off, aiming is the game's own): the look of Triangle, the scope, the
++   camera, the Stinger, the PSG-1. These stay the game's first-person views,
++   but they start where the third-person camera looks rather than where Snake
++   faces (Vita_TpsLooks, chara/snake/sna_init.c), the right stick aims
++   (libgv/pad.c) and the left one moves him, which the game never allowed.
++   Back in the third-person view, the camera looks where he aimed. */
++#define TPS_AIM_JOIN     ( 2 * TPS_PITCH ) /* from this tilt down, the aim has the camera's own */
++#define TPS_AIM_BLEND    10                /* frames back to the third-person view */
++#define TPS_AIM_NO_PITCH 4096
++
++int        vita_tps_lying;                     /* Snake lies down for the PSG-1 (sna_init.c) */
++static int tps_aim_pad;                        /* this frame's pad has the right stick's aim */
++static int tps_looks;                          /* the third-person view is the one shown */
++static int tps_aimed;                          /* the aim's view was the last one shown */
++static int tps_aim_pitch = TPS_AIM_NO_PITCH;   /* what Vita_TpsLooks gave for the aim */
++
++/* Non-zero while Snake aims that way. Not with the game's own cameras, nor in
++   a duct, back against a wall, in a scene, or when a first-person view is not
++   his (GM_Camera.flag & 0x200: a lift, a trap found). */
++int Vita_TpsAiming(void)
++{
++    return vita_camera_view != 0 && vita_twin_stick && GV_PauseLevel == 0 && GM_FirstPerson == 0 &&
++           GM_PlayerControl != NULL && GM_PlayerControl == vita_snake_control &&
++           GM_Camera.first_person == 1 && !(GM_Camera.flag & 0x200) &&
++           (GM_PlayerStatus & (PLAYER_WATCH | PLAYER_INTRUDE | PLAYER_CAUTION | PLAYER_PAD_OFF |
++                               PLAYER_NOT_PLAYABLE | PLAYER_GAME_OVER)) == PLAYER_WATCH &&
++           !(GM_GameStatus & (STATE_DEMO | STATE_PADDEMO | STATE_PADRELEASE | STATE_CUT_IN |
++                              STATE_GAME_OVER));
++}
++
++int Vita_TpsAimPad(void)
++{
++    return tps_aim_pad = Vita_TpsAiming();
++}
++
++/* -1 in the frame the aim starts: what the pad holds is still the left stick */
++int Vita_AimPad(void)
++{
++    return Vita_TpsAiming() ? (tps_aim_pad ? 1 : -1) : 0;
++}
++
++/* the other way round, once he stops aiming: not a way to walk */
++int Vita_AimPadLate(void)
++{
++    return tps_aim_pad && !Vita_TpsAiming();
++}
++
 +/* Any first-person view, aiming or not: the buttons L and R and the touch
 +   zones may do other things then (vita/src/vita_input.c) */
 +int Vita_FirstPersonView(void)
@@ -364,10 +1339,44 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..43a79d297feb245ed6b04d7a9898e4fd
 +    return GM_Camera.first_person != 0;
 +}
 +
++/* a speed setting of the player's, in percent: the camera's, the aim's */
++static int StickSpeed(int setting)
++{
++    return setting <= 1 ? 60 : setting == 3 ? 150 : setting >= 4 ? 200 : 100;
++}
++
++/* How far a stick turns the aim this frame along an axis (0 across, 1 up and
++   down) whose pad value is raw: the game's own speed for that aim at full
++   tilt and normal stick speed, in proportion otherwise. What is left of a
++   unit is kept for the next frame: the PSG-1 turns by 3 units a frame at
++   most and the zoomed scope by 1, which the game's whole division gives at
++   full tilt only. */
++int Vita_AimStep(int axis, int raw, int speed)
++{
++    static int left[2];
++    int tilt = raw < 64 ? 64 - raw : raw > 192 ? (raw - 192) * 64 / 63 : 0;
++    int percent = StickSpeed(vita_aim_speed > 4 ? vita_camera_speed : vita_aim_speed);
++    int units = left[axis & 1] + speed * percent * tilt;
++    int step = units / 6400;
++
++    left[axis & 1] = units - step * 6400;
++    return step;
++}
++
++int Vita_AimSpeed(int axis, const GV_PAD *pad, int speed)
++{
++    if (Vita_AimPad() <= 0 || pad->analog == 0)
++    {
++        return speed; /* the game's own aim, or the D-pad */
++    }
++    return Vita_AimStep(axis, axis ? pad->left_dy : pad->left_dx, speed);
++}
++
 +/* the blends between the third-person view and the game's (the elevator
 +   panel, Snake against a wall): from the view last shown, eased a quarter
 +   of the way each frame towards the view due, as the game's own blends */
 +static int     tps_blend_in;                 /* frames left towards the third-person view */
++static int     tps_blend_frames;             /* ...out of these */
 +static int     tps_blend_out;                /* frames left towards the game's */
 +static SVECTOR tps_blend_eye, tps_blend_at;  /* where the blend is */
 +static SVECTOR tps_shown_eye, tps_shown_at;  /* the view last shown (Act) */
@@ -397,7 +1406,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..43a79d297feb245ed6b04d7a9898e4fd
 +    tps_blend_eye = tps_shown_eye;
 +    tps_blend_at = tps_shown_at;
 +    tps_blend_in = tps_blend_out = 0;
-+    *frames = TPS_BLEND_FRAMES;
++    *frames = tps_blend_frames = TPS_BLEND_FRAMES;
 +}
 +
 +/* The way back to the third-person view (off a wall, the elevator panel):
@@ -408,7 +1417,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..43a79d297feb245ed6b04d7a9898e4fd
 +   a stride or two from the wall. left: the blend's frames still to come. */
 +static void TpsBlendRamp(SVECTOR *eye, SVECTOR *at, int left)
 +{
-+    float s = (float)(TPS_BLEND_FRAMES - left) / TPS_BLEND_FRAMES;
++    float s = (float)(tps_blend_frames - left) / tps_blend_frames;
 +    int   w = (int)(s * s * (3.0f - 2.0f * s) * 4096.0f);
 +    SVECTOR from = tps_blend_eye, to = tps_blend_at;
 +
@@ -1073,17 +2082,65 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..43a79d297feb245ed6b04d7a9898e4fd
 +
 +static int TpsMode(void)
 +{
++    /* Snake is already said to aim while he lies down for the PSG-1, for a
++       second, although the view is not his yet: the third-person one stays
++       until then (the stage's camera showed up for that second) */
 +    if (!vita_camera_view || !GM_PlayerControl || !GM_PlayerControl->map || vita_tps_hold ||
 +        GM_PlayerControl != vita_snake_control ||
 +        GM_Camera.first_person != 0 || (GM_Camera.flag & 0x100) ||
 +        (GM_GameStatus & (STATE_DEMO | STATE_PADDEMO | STATE_PADRELEASE |
 +                          STATE_CUT_IN | STATE_GAME_OVER)) ||
-+        (GM_PlayerStatus & (PLAYER_WATCH | PLAYER_NORMAL_WATCH | PLAYER_NOT_PLAYABLE |
-+                            PLAYER_GAME_OVER)))
++        (GM_PlayerStatus & ((vita_tps_lying ? 0 : PLAYER_WATCH) | PLAYER_NORMAL_WATCH |
++                            PLAYER_NOT_PLAYABLE | PLAYER_GAME_OVER)))
 +    {
 +        return TPS_OFF;
 +    }
 +    return (GM_PlayerStatus & PLAYER_CAUTION) ? TPS_WALL : TPS_ON;
++}
++
++/* Where the third-person camera looks, for an aim that starts now and may go
++   from pitch min (up) to max (down): 0 when another view is shown or without
++   the twin-stick aim (the aim then starts where Snake faces, as in the game).
++   At rest the camera is
++   tilted TPS_PITCH down, to show him from a little above: the aim is level
++   then, looks up as soon as the player tilts it up, and joins the camera's
++   own tilt at both ends (TPS_PITCH_MIN, TPS_AIM_JOIN). */
++int Vita_TpsLooks(const CONTROL *control, int min, int max, int *yaw, int *pitch)
++{
++    int tilt;
++
++    if (!tps_looks || !vita_twin_stick || control == NULL || control != vita_snake_control ||
++        (GM_GameStatus & (STATE_DEMO | STATE_PADDEMO | STATE_PADRELEASE | STATE_CUT_IN |
++                          STATE_GAME_OVER)))
++    {
++        return 0;
++    }
++    tilt = TpsTiltNow();
++    if (tilt <= TPS_PITCH)
++    {
++        tilt = (tilt - TPS_PITCH) * TPS_PITCH_MIN / (TPS_PITCH_MIN - TPS_PITCH);
++    }
++    else if (tilt < TPS_AIM_JOIN)
++    {
++        tilt = (tilt - TPS_PITCH) * TPS_AIM_JOIN / (TPS_AIM_JOIN - TPS_PITCH);
++    }
++    *yaw = tps_yaw;
++    *pitch = tps_aim_pitch = camera_clamp(tilt, min, max);
++    return 1;
++}
++
++/* the camera's tilt for an aim that ends at this pitch, the other way round */
++static int TpsPitchOfAim(int pitch)
++{
++    if (pitch <= 0)
++    {
++        pitch = TPS_PITCH + pitch * (TPS_PITCH_MIN - TPS_PITCH) / TPS_PITCH_MIN;
++    }
++    else if (pitch < TPS_AIM_JOIN)
++    {
++        pitch = TPS_PITCH + pitch * (TPS_AIM_JOIN - TPS_PITCH) / TPS_AIM_JOIN;
++    }
++    return camera_clamp(pitch, TPS_PITCH_MIN, TPS_PITCH_MAX);
 +}
 +
 +/* recentre and smooth (3, 4): the classic ease up to 90 degrees, then
@@ -1178,6 +2235,20 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..43a79d297feb245ed6b04d7a9898e4fd
 +        TpsShowLabel();
 +    }
 +    mode = TpsMode();
++    tps_looks = 0;
++    if (Vita_TpsAiming())
++    {
++        if (!tps_aimed && tps_resume)
++        {
++            tps_aim_pitch = TPS_AIM_NO_PITCH; /* from a wall: where Snake faced */
++        }
++        tps_aimed = 1;
++        tps_resume = 0; /* the third-person view comes back where he aims */
++    }
++    else if (mode != TPS_ON)
++    {
++        tps_aimed = 0; /* some other view since then */
++    }
 +    /* Back against a wall at a corner, the game brings its corner view once
 +       Snake has stayed there 10 frames (GM_CheckBehindCamera counts them),
 +       eased from the view on screen: the third-person view stays until then,
@@ -1301,8 +2372,25 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..43a79d297feb245ed6b04d7a9898e4fd
 +    facing = GM_SnakeCamera.rotate2.vy & 0xFFF;
 +    if (!tps_active)
 +    {
-+        printf("[camera] third-person view on: %s\n", tps_resume ? "where it was" : "behind Snake");
-+        if (!tps_resume)
++        printf("[camera] third-person view on: %s\n",
++               tps_resume ? "where it was" : tps_aimed ? "where Snake aimed" : "behind Snake");
++        if (tps_aimed)
++        {
++            /* his own angles: the camera item leaves in rotate2 those he had
++               when it was taken out (equip/jpegcam.c, Die) */
++            int pitch = ((GM_PlayerControl->rot.vx + 2048) & 0xFFF) - 2048;
++            int moved = pitch - tps_aim_pitch;
++
++            facing = GM_PlayerControl->rot.vy & 0xFFF;
++            tps_yaw = facing;
++            if (moved < -8 || moved > 8) /* else as the player had tilted it */
++            {
++                tps_pitch = TpsPitchOfAim(pitch);
++            }
++            TpsBlendFromShown(&tps_blend_in); /* out of his head */
++            tps_blend_in = tps_blend_frames = TPS_AIM_BLEND;
++        }
++        else if (!tps_resume)
 +        {
 +            tps_yaw = facing; /* behind Snake */
 +            tps_pitch = TPS_PITCH;
@@ -1312,6 +2400,8 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..43a79d297feb245ed6b04d7a9898e4fd
 +            TpsBlendFromShown(&tps_blend_in); /* off the wall: eased back */
 +        }
 +        tps_resume = 0;
++        tps_aimed = 0;
++        tps_aim_pitch = TPS_AIM_NO_PITCH;
 +        tps_track = distance;
 +        tps_target = eye;
 +        tps_moved = 0;
@@ -1321,8 +2411,7 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..43a79d297feb245ed6b04d7a9898e4fd
 +    }
 +
 +    /* the player's own turning, at the chosen speed (60, 100, 150, 200 %) */
-+    speed = vita_camera_speed <= 1 ? 60 : vita_camera_speed == 3 ? 150
-+          : vita_camera_speed >= 4 ? 200 : 100;
++    speed = StickSpeed(vita_camera_speed);
 +    Vita_RightStick(&sx, &sy);
 +    manual = -sx * speed / 300; /* stick right: the view turns right */
 +    if (vita_camera_follow != 5) /* fluid: through its turning speed */
@@ -1446,13 +2535,14 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..43a79d297feb245ed6b04d7a9898e4fd
 +    tps_origin = origin & 0xFFF;
 +    GV_OriginPadSystem(origin);
 +    tps_active = 1;
++    tps_looks = 1;
 +}
 +#endif
 +
  static void Act(GV_ACT *work)
  {
      int changed;
-@@ -960,6 +2135,11 @@ static void Act(GV_ACT *work)
+@@ -960,11 +2300,22 @@ static void Act(GV_ACT *work)
              camera_act_helper4_8002F78C();
          }
  
@@ -1464,6 +2554,52 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..43a79d297feb245ed6b04d7a9898e4fd
          DG_MakeCameraMatrix(DG_Chanl(0),
              &gUnkCameraStruct2_800B7868.position,
              &gUnkCameraStruct2_800B7868.target,
+             gUnkCameraStruct2_800B7868.zoom);
+     }
++#ifdef __vita__
++    else
++    {
++        tps_looks = tps_aimed = 0; /* a demo's own camera */
++    }
++#endif
+ }
+ 
+ void *NewCameraSystem(void)
+@@ -993,6 +2344,9 @@ void *NewCameraSystem(void)
+     GM_SnakeCamera.rotate2.vx = 0;
+     GM_SnakeCamera.rotate2.vy = 2048;
+     GM_SnakeCamera.rotate2.vz = 0;
++#ifdef __vita__
++    tps_looks = tps_aimed = vita_tps_lying = 0; /* another stage */
++#endif
+ 
+     return (void *)work;
+ }
+diff --git a/source/game/camera.h b/source/game/camera.h
+index 336bf6ff3798585871311cf58e62faae6c62bf83..255ff655418aa09d5293783477f07af25bbdb5f2 100644
+--- a/source/game/camera.h
++++ b/source/game/camera.h
+@@ -94,4 +94,20 @@ void GM_CameraLimitTrace(int param_1);
+ void GM_ExitBehindCamera(void);
+ void GM_CheckBehindCamera(HZD_HDL *pHzdMap, CONTROL *pControl);
+ 
++#ifdef __vita__
++/* Vita port, the twin-stick aim of the third-person mode: see camera.c */
++extern CONTROL *vita_snake_control; /* the player's own Snake, whom that view follows */
++extern int vita_tps_lying;          /* he lies down for the PSG-1 (chara/snake/sna_init.c) */
++int  Vita_TpsAiming(void);          /* non-zero while he aims in that mode */
++int  Vita_TpsAimPad(void);          /* the same, asked just before the pad is read (libgv/pad.c) */
++int  Vita_AimPad(void);             /* 0 the game's own aim, 1 the right stick's, -1 from the next frame on */
++int  Vita_AimPadLate(void);         /* he has just stopped aiming: the pad still has the right stick */
++int  Vita_AimStep(int axis, int raw, int speed);
++int  Vita_AimSpeed(int axis, const GV_PAD *pad, int speed); /* the same from a pad, the scope's and the camera's */
++int  Vita_TpsLooks(const CONTROL *control, int min, int max, int *yaw, int *pitch);
++int  Vita_AimWalking(void);         /* he walks while he aims (chara/snake/sna_init.c) */
++void Vita_AimStick(unsigned char *x, unsigned char *y); /* vita/src/vita_input.c */
++void Vita_WalkStick(float *x, float *y);
++#endif
++
+ #endif // __MGS_GAME_CAMERA_H__
 diff --git a/source/game/evpanel.c b/source/game/evpanel.c
 index 90ac2f7e8b0290ecea297be522534db9f9f5b85a..187eb38827e0cf262ad1eb864276732586c20612 100644
 --- a/source/game/evpanel.c
@@ -1954,7 +3090,7 @@ index cd4b43b72e128f938f7daeb44c6e2adfd01437eb..6589f89425d3a3d4698fc0e48d98608c
  void GV_UpdatePadSystem(void);
  void GV_OriginPadSystem(int);
 diff --git a/source/libgv/pad.c b/source/libgv/pad.c
-index 4c11a6fd8093cd271ed2ee60e8770c91ed608ceb..aba810b83c65785b52e192b9ff3ecad4c96b8e13 100644
+index 4c11a6fd8093cd271ed2ee60e8770c91ed608ceb..280ffe3d90a5d078f537849abb6bc9bf0c0f1fc2 100644
 --- a/source/libgv/pad.c
 +++ b/source/libgv/pad.c
 @@ -69,6 +69,42 @@ static int ApplyConfig( int stat )
@@ -2026,7 +3162,23 @@ index 4c11a6fd8093cd271ed2ee60e8770c91ed608ceb..aba810b83c65785b52e192b9ff3ecad4
  
      if ( DG_UnDrawFrameCount > 0 )
      {
-@@ -277,6 +324,9 @@ void GV_UpdatePadSystem( void )
+@@ -188,6 +235,15 @@ void GV_UpdatePadSystem( void )
+             #endif
+             }
+ 
++#ifdef __vita__
++            if (Vita_TpsAimPad())
++            {
++                /* the third-person mode: the right stick aims, in the place
++                   of the left one, which moves Snake (chara/snake/sna_init.c) */
++                Vita_AimStick(&data.lx, &data.ly);
++            }
++#endif
++
+             pad->analog = data.flag - 1;
+ 
+             if (pad->analog > 0 && (!(GM_GameStatus & (STATE_PADRELEASE | STATE_DEMO)) || GM_GameStatus & STATE_PADDEMO))
+@@ -277,6 +333,9 @@ void GV_UpdatePadSystem( void )
  
      // loc_80016B28
      ret |= s3 & 0xF000F000;
@@ -2036,7 +3188,7 @@ index 4c11a6fd8093cd271ed2ee60e8770c91ed608ceb..aba810b83c65785b52e192b9ff3ecad4
      button = s3;
      GV_CopyMemory(GV_PadData, &GV_PadData[2], sizeof(GV_PAD)*2);
  
-@@ -331,6 +381,9 @@ void GV_UpdatePadSystem( void )
+@@ -331,6 +390,9 @@ void GV_UpdatePadSystem( void )
          pad++;
          button = (button >> 16) & 0xFFFF;
      }
@@ -3192,6 +4344,25 @@ index ea32df628f85c34a72d0000088c34f334623f0f2..5f762b84c88f02f670c5f9760de46d3f
              work->control.map = GM_GetMap(work->target_map);
              zone = &work->control.map->hzd->def->zones[route];
              work->control.mov.vx = zone->x;
+diff --git a/source/takabe/rasen.c b/source/takabe/rasen.c
+index 12912feaa7198b8df695340483d9047dd8306c45..8288214a1008b5e8b1be18b65b69e3ccd5abc816 100644
+--- a/source/takabe/rasen.c
++++ b/source/takabe/rasen.c
+@@ -687,7 +687,14 @@ void RasenAct_800CB530(Work *work)
+ 
+     if (GM_WhereList[0]->name)
+     {
++#ifdef __vita__
++        /* also while he walks as he aims (chara/snake/sna_init.c): the game's
++           first-person views never moved him */
++        if (GM_FirstPerson || GM_Camera.first_person == 0 || (GM_Camera.flag & 0x200) ||
++            Vita_TpsAiming())
++#else
+         if (GM_FirstPerson || GM_Camera.first_person == 0 || (GM_Camera.flag & 0x200))
++#endif
+         {
+             level = GM_PlayerControl->levels[0] + 1100;
+ 
 diff --git a/source/takabe/wt_area.c b/source/takabe/wt_area.c
 index 546dc0fba87b56d71a70508868c096147e5c7e9b..a5d28cde8d35175bb677bdaba9b4fcb5557e3308 100644
 --- a/source/takabe/wt_area.c

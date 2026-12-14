@@ -22,6 +22,8 @@
 # --vita-camera-height=N   its height: 0 Snake's eyes (default; they bob as he runs),
 #                          1 smoothed, 2 steady (the floor under him, his eyes' height
 #                          smoothed)
+# --vita-twin-stick-aim    from that camera, the first-person views start where it looks, the
+#                          right stick aims and the left one moves Snake
 # --vita-double-tap        double taps in game: on the left of the front screen's centre they
 #                          cycle the views, on its right the follow
 #
@@ -35,6 +37,7 @@
 # --vita-fps-ACTION=KEY    default: the key the action has in the tps view
 # --vita-camera-speed=N    the right stick turning the third-person camera, 1 to 4
 #                          (2: normal, default)
+# --vita-aim-speed=N       the right stick aiming, 1 to 4, or 5 the camera's speed (default)
 # --vita-touch-deadzone=N  front screen edges ignored by the touch zones: 0 off, 1 small
 #                          (default), 2 medium, 3 large
 # --vita-fast-codec        Triangle held runs through a Codec call

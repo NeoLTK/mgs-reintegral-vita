@@ -26,9 +26,14 @@
  * so sliding it browses: every 60 pixels to the right is a press of right
  * (next), to the left a press of left (previous). While a touch holds a
  * window open, the right stick browses it too, as the D-pad does (the left
- * thumb may be the one on the screen), instead of turning the third-person
- * camera; the left stick always browses (the game reads it as the D-pad,
- * libgv/pad.c AnalogStat).
+ * thumb may be the one on the screen), and neither turns the camera nor aims;
+ * the left stick already does (the game reads it as the D-pad, libgv/pad.c
+ * AnalogStat).
+ *
+ * The right stick turns the third-person camera. With the twin-stick aim, it
+ * also aims when the game goes to first person from that camera, while the
+ * left stick moves Snake (Vita_AimStick, Vita_WalkStick; game/camera.c,
+ * Vita_TpsAiming).
  *
  * Double taps in the centre of the front screen, when that setting is on: on
  * its left half they cycle the views (the game's cameras, third person near,
@@ -37,6 +42,7 @@
  * PSY-Z gives port 0's buttons to Psyz_PlatformPadButtons through the
  * PSYZ_PLATFORM_PAD_HOOK hook of sdl3_common.h. */
 
+#include <math.h>
 #include <psp2/ctrl.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/touch.h>
@@ -285,6 +291,54 @@ void Vita_LeftInput(int* x, int* y) {
         *x = dx;
         *y = dy;
     }
+}
+
+/* Aiming in the third-person mode (game/camera.c, Vita_TpsAiming). A stick's
+ * tilt past a round dead zone, 1 at full tilt whatever its direction. */
+#define STICK_FULL 115
+
+static float StickTilt(int right, float* x, float* y) {
+    SceCtrlData pad;
+    float dx, dy, r, tilt;
+    *x = *y = 0.0f;
+    if (sceCtrlPeekBufferPositive(0, &pad, 1) < 1) {
+        return 0.0f;
+    }
+    dx = (float)(right ? pad.rx : pad.lx) - 128.0f;
+    dy = (float)(right ? pad.ry : pad.ly) - 128.0f;
+    r = sqrtf(dx * dx + dy * dy);
+    if (r <= STICK_DEAD) {
+        return 0.0f;
+    }
+    tilt = (r - STICK_DEAD) / (STICK_FULL - STICK_DEAD);
+    tilt = tilt > 1.0f ? 1.0f : tilt;
+    *x = dx / r * tilt;
+    *y = dy / r * tilt;
+    return tilt;
+}
+
+/* the right stick where the game reads the left one (libgv/pad.c): its aims
+ * take a direction from 64 off the centre and turn in proportion to the rest,
+ * over which the stick's travel is spread here, finer near the centre */
+static unsigned char AimAxis(float tilt) {
+    int steps = (int)((tilt < 0.0f ? -tilt : tilt) * 64.0f + 0.5f);
+    return (unsigned char)(steps == 0 ? 128 : tilt < 0.0f ? 64 - steps
+                                            : 192 + (steps > 63 ? 63 : steps));
+}
+
+void Vita_AimStick(unsigned char* x, unsigned char* y) {
+    float fx = 0.0f, fy = 0.0f, fine = 0.0f;
+    if (!touch_windows) { /* else it browses a window */
+        fine = sqrtf(StickTilt(1, &fx, &fy));
+    }
+    *x = AimAxis(fx * fine);
+    *y = AimAxis(fy * fine);
+}
+
+/* the left stick alone, which moves Snake meanwhile: -1..1 each way (the
+ * D-pad aims, by the game's own steps) */
+void Vita_WalkStick(float* x, float* y) {
+    StickTilt(0, x, y);
 }
 
 /* ===== taps ===== */
