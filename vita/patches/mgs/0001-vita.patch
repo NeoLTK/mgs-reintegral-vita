@@ -3182,6 +3182,25 @@ index e71e1af7c2642164da59d9c4ef01a8efc2f78d48..cb13f04fc2e25a74ec65ebaeeb0bfbbb
  
          for (n_models = objs->n_models; n_models > 0; obj++, n_models--)
          {
+diff --git a/source/libgcl/parse.c b/source/libgcl/parse.c
+index b3d1c68a97b56e91c4848cf9c58b20c122b8ff7e..06015faac7b29f3ff04c511ec13f6e41fc6cfa00 100644
+--- a/source/libgcl/parse.c
++++ b/source/libgcl/parse.c
+@@ -149,6 +149,14 @@ char *GCL_GetOption( char c )
+ {
+     char *p;
+ 
++#ifdef MGS_NATIVE
++    /* no command is running, so no option: what Snake lays himself is set up
++       by the code that also serves the stage's script (a claymore,
++       bullet/jirai.c). The word before the list was taken for the command, 0
++       as a rule: the PlayStation read on from address 0, which ended the
++       search, and natively the game crashed. */
++    if ( commandline_p == commandlines ) return NULL;
++#endif
+     p = commandline_p[ -1 ];
+ 
+     for ( ;; )
 diff --git a/source/libgv/actor.c b/source/libgv/actor.c
 index 4d8215a378a4c1dfc36e83e4f8121c6513959b3e..c299af1613c3ebc091dcc0fe4d4a86fb5ba2214a 100644
 --- a/source/libgv/actor.c
