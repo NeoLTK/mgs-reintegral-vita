@@ -2988,6 +2988,30 @@ index 2ce17e256ac63b1d2e4e653890e89bbdc56d6bcc..559f74422e5bd35738b92b05e10b5b45
      {                           \
          v |= ~((1 << y) - 1);   \
      }                           \
+diff --git a/source/game/movie.c b/source/game/movie.c
+index 2fecfeff074b234325c58b93919097939eb83002..ca9691d9b50f65546253f3bac07f2dc3b133ce26 100644
+--- a/source/game/movie.c
++++ b/source/game/movie.c
+@@ -129,9 +129,19 @@ static int Movie_800C45F4(Work *work)
+                         work->dctin[work->dctin_index], 0x17800 / sizeof(u_long),
+                         work->vlc) != 0)
+                 {
++#ifdef __vita__
++                    /* a frame that came damaged is left out and the one before
++                       stays on screen, as the PS1 went on with whatever it
++                       decoded: closing the game helped no one */
++                    printf("[native] movie frame %u damaged: left out\n", header->frameCount);
++                    work->dctin_index = 1 - work->dctin_index;
++                    ret = -1;
++                    goto free;
++#else
+                     fprintf(2, "[native] Invalid movie bitstream at frame %u\n",
+                             header->frameCount);
+                     exit(EXIT_FAILURE);
++#endif
+                 }
+ #else
+                 DecDCTvlc2(addr, work->dctin[work->dctin_index], work->vlc);
 diff --git a/source/game/script.c b/source/game/script.c
 index 628d3b04f774192c5cc7628ab539f53763a3a32d..d3c280542069afcefd0407ceaba02c0b1404d05a 100644
 --- a/source/game/script.c
@@ -4512,6 +4536,27 @@ index ea32df628f85c34a72d0000088c34f334623f0f2..5f762b84c88f02f670c5f9760de46d3f
              work->control.map = GM_GetMap(work->target_map);
              zone = &work->control.map->hzd->def->zones[route];
              work->control.mov.vx = zone->x;
+diff --git a/source/takabe/ending2.c b/source/takabe/ending2.c
+index 550e866c7399e094045eb053adc2c27072b276b2..c6e63707303d8a38094ec2f3039a8b472288d66f 100644
+--- a/source/takabe/ending2.c
++++ b/source/takabe/ending2.c
+@@ -245,8 +245,16 @@ int Ending2Movie_800C6070()
+                 Psyz_DecDCTvlcBounded(addr, header->frameSize, moviework->dctin[moviework->dctin_index],
+                                       0x17800 / sizeof(u_long), moviework->vlc) != 0)
+             {
++#ifdef __vita__
++                /* left out, as in game/movie.c */
++                printf("[native] credits movie frame %u damaged: left out\n", header->frameCount);
++                moviework->dctin_index = 1 - moviework->dctin_index;
++                StFreeRing(addr);
++                return -1;
++#else
+                 fprintf(2, "[native] Invalid credits movie bitstream at frame %u\n", header->frameCount);
+                 exit(EXIT_FAILURE);
++#endif
+             }
+ #else
+             DecDCTvlc2(addr, moviework->dctin[moviework->dctin_index], moviework->vlc);
 diff --git a/source/takabe/rasen.c b/source/takabe/rasen.c
 index 12912feaa7198b8df695340483d9047dd8306c45..8288214a1008b5e8b1be18b65b69e3ccd5abc816 100644
 --- a/source/takabe/rasen.c

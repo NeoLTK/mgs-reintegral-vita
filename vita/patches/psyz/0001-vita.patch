@@ -105,6 +105,84 @@ index 1b8339ddf33347ee3b8006a2f6201c7b211441a5..2e806f060d460d3cb77b05237386b11f
  #endif
      return false;
  }
+diff --git a/psyz/src/psyz/libcd.c b/psyz/src/psyz/libcd.c
+index 6aded0f56ed7a3c15fcc80f5adbfaf7fb81b7973..5d309f3cfd9ee989503e79fa0a534a174ee99fac 100644
+--- a/psyz/src/psyz/libcd.c
++++ b/psyz/src/psyz/libcd.c
+@@ -602,8 +602,20 @@ static void xa_queue_sector(const unsigned char *sector) {
+     Psyz_AudioLock();
+     if (xa_sector_matches(sector[0x10], sector[0x11])) {
+         if (xa_queue_count == XA_QUEUE_SECTORS) {
++#ifdef __vita__
++            /* the sound has fallen 3 s behind the picture (late mixing while
++               a movie frame was decoded): its oldest sector is dropped, the
++               sound catches up with the picture rather than closing the game
++               (seen at the end credits) */
++            static int told;
++            if (!told++)
++                printf("[psyz] XA audio queue full: oldest sectors dropped\n");
++            xa_queue_head = (xa_queue_head + 1) % XA_QUEUE_SECTORS;
++            --xa_queue_count;
++#else
+             ERRORF("XA audio queue overflow");
+             exit(EXIT_FAILURE);
++#endif
+         }
+         unsigned tail = (xa_queue_head + xa_queue_count) % XA_QUEUE_SECTORS;
+         memcpy(xa_queue[tail], sector, SECTOR_SIZE);
+@@ -1310,13 +1322,33 @@ int CdReadSync(int mode, u_char* result) {
+     return 0;
+ }
+ 
++#ifdef __vita__
++/* A movie's stream that goes wrong costs a frame, not the game: the frame is
++   left out, the movie goes on with the next one. Said in the log, up to a
++   point. */
++static void StreamTrouble(const char *what, unsigned frame)
++{
++    static int told;
++    if (told < 32)
++        printf("[psyz] STR frame %u %s\n", frame, what);
++    else if (told == 32)
++        printf("[psyz] STR: more frames left out, no longer said\n");
++    ++told;
++}
++#endif
++
+ static int ReserveStreamFrame(const StHEADER *header)
+ {
+     unsigned count = header->nSectors;
+     if (!count || count >= (unsigned)StRingSize ||
+         header->frameSize > count * 2016u) {
++#ifdef __vita__
++        StreamTrouble("exceeds the ring's capacity: left out", header->frameCount);
++        return 0;
++#else
+         ERRORF("STR frame %u exceeds ring capacity", header->frameCount);
+         exit(EXIT_FAILURE);
++#endif
+     }
+     unsigned start = (unsigned)StRingIdx1;
+     int wrap = start + count >= (unsigned)StRingSize;
+@@ -1357,8 +1389,18 @@ void StCdInterrupt(void)
+     if (StCdIntrFlag && (header.frameCount != (unsigned)Stframe_no ||
+         header.secCount != (unsigned)Stsector_offset ||
+         header.nSectors != StRingAddr[StRingIdx2].nSectors)) {
++#ifdef __vita__
++        /* the frame in progress lost a sector: it is dropped and its place in
++           the ring given back; the sector read now may begin the next one */
++        StreamTrouble("has missing or reordered sectors: left out", (unsigned)Stframe_no);
++        for (unsigned i = 0; i < (unsigned)StRingAddr[StRingIdx2].nSectors; ++i)
++            StRingAddr[StRingIdx2 + i].id = 0;
++        StRingIdx1 = StRingIdx2;
++        StCdIntrFlag = 0;
++#else
+         ERRORF("STR frame %u has missing or reordered sectors", header.frameCount);
+         exit(EXIT_FAILURE);
++#endif
+     }
+     if (header.secCount == 0 && !ReserveStreamFrame(&header))
+         return;
 diff --git a/psyz/src/psyz/libgpu.c b/psyz/src/psyz/libgpu.c
 index 7d9e7ff62887c11a2c6bf3217497a27e866799af..18d43a31ceefac5843123c54c0bc35d3e550d11c 100644
 --- a/psyz/src/psyz/libgpu.c
@@ -209,6 +287,83 @@ index 7d9e7ff62887c11a2c6bf3217497a27e866799af..18d43a31ceefac5843123c54c0bc35d3
      Psyz_GpuExeque();
      return 0;
  }
+diff --git a/psyz/src/psyz/mdec_decode.c b/psyz/src/psyz/mdec_decode.c
+index 431cbfbdd76bff908e1a3f7d96afeff1b57fc9e8..18016649b712b0ea23ef8c5e2efd71651fac1a4e 100644
+--- a/psyz/src/psyz/mdec_decode.c
++++ b/psyz/src/psyz/mdec_decode.c
+@@ -6,6 +6,9 @@
+  */
+ #include "mdec_decode.h"
+ #include <string.h>
++#if defined(__vita__) && defined(__ARM_NEON)
++#include <arm_neon.h>
++#endif
+ 
+ static const unsigned char zigzag[64] = {
+      0,  1,  8, 16,  9,  2,  3, 10, 17, 24, 32, 25, 18, 11,  4,  5,
+@@ -25,6 +28,54 @@ static int Signed10(unsigned value)
+     return value & 0x200 ? (int)value - 1024 : (int)value;
+ }
+ 
++#ifdef __vita__
++/* The same sums in 32 bits, which hold them: a coefficient within +-1024 (or
++   a first pass's result within +-4096) times a table entry within +-4096,
++   eight times, stays under 2^31. A row of the result is the table's rows
++   weighted by one column of the source, whose zeros (most coefficients) add
++   nothing and are left out: the same values, a frame of the end credits'
++   movies no longer stops the game for 45 to 85 ms on the PS Vita. */
++static void InverseDct(int16_t block[64], const short scale[64])
++{
++    int32_t table[64];
++    int16_t temporary[64];
++    int16_t *source = block;
++    int16_t *destination = temporary;
++    for (unsigned i = 0; i < 64; ++i)
++        table[i] = scale[i] >> 3;
++    for (unsigned pass = 0; pass < 2; ++pass) {
++        for (unsigned y = 0; y < 8; ++y) {
++#ifdef __ARM_NEON
++            int32x4_t low = vdupq_n_s32(0), high = vdupq_n_s32(0);
++            for (unsigned z = 0; z < 8; ++z) {
++                int32_t weight = source[y + z * 8];
++                if (!weight)
++                    continue;
++                low = vmlaq_n_s32(low, vld1q_s32(table + z * 8), weight);
++                high = vmlaq_n_s32(high, vld1q_s32(table + z * 8 + 4), weight);
++            }
++            const int32x4_t round = vdupq_n_s32(0xfff);
++            vst1_s16(destination + y * 8, vmovn_s32(vshrq_n_s32(vaddq_s32(low, round), 13)));
++            vst1_s16(destination + y * 8 + 4, vmovn_s32(vshrq_n_s32(vaddq_s32(high, round), 13)));
++#else
++            int32_t sum[8] = {0};
++            for (unsigned z = 0; z < 8; ++z) {
++                int32_t weight = source[y + z * 8];
++                if (!weight)
++                    continue;
++                for (unsigned x = 0; x < 8; ++x)
++                    sum[x] += weight * table[x + z * 8];
++            }
++            for (unsigned x = 0; x < 8; ++x)
++                destination[x + y * 8] = (int16_t)((sum[x] + 0xfff) >> 13);
++#endif
++        }
++        int16_t *swap = source;
++        source = destination;
++        destination = swap;
++    }
++}
++#else
+ static void InverseDct(int16_t block[64], const short scale[64])
+ {
+     int16_t temporary[64];
+@@ -44,6 +95,7 @@ static void InverseDct(int16_t block[64], const short scale[64])
+         destination = swap;
+     }
+ }
++#endif
+ 
+ static int DecodeBlock(PsyzMdecInput *input, const unsigned char quant[64],
+                        const short scale[64], int16_t block[64])
 diff --git a/psyz/src/psyz/psyz_spu.c b/psyz/src/psyz/psyz_spu.c
 index 9e538e09321bd95097c94f11fa3008cf58f4be1f..0c338ee55806ca2c9aa5b3a31f0a96e3e3e3bd7a 100644
 --- a/psyz/src/psyz/psyz_spu.c
