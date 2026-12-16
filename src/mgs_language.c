@@ -260,6 +260,32 @@ const char *MgsLanguageDescription(unsigned identity, int card_level)
     return description;
 }
 
+/* Whether a translation is drawn with the glyph tables a disc brings along
+   with a codec call, an area's script or subtitles (codes 0x9600 to 0x9DFF once
+   the two flag bits are cleared). In a pack these are the donor disc's tables,
+   which the pack does not carry, and this disc's tables would draw other kanji:
+   the save question after the end credits and the PocketStation screens are
+   Japanese lines written again for the donor's tables. Latin text with a stray
+   such glyph stays translated. */
+static int DrawnWithDiscGlyphs(const unsigned char *text)
+{
+    unsigned letters = 0, wide = 0, disc = 0;
+    while (*text) {
+        if (*text < 0x80) {
+            letters += (*text | 0x20) >= 'a' && (*text | 0x20) <= 'z';
+            ++text;
+            continue;
+        }
+        if (!text[1])
+            return 1;
+        unsigned code = (unsigned)(text[0] << 8 | text[1]) & ~0x6000u;
+        wide += code >= 0x8100;
+        disc += code >= 0x9600 && code < 0x9e00;
+        text += 2;
+    }
+    return disc && letters < 8 * wide;
+}
+
 const char *MgsLanguageText(const char *original)
 {
     if (!text_pack.file || !original)
@@ -267,7 +293,8 @@ const char *MgsLanguageText(const char *original)
     LanguageRecord *record = FindRecord(&text_pack, TEXT, 0, TextHash(original));
     if (!record || strcmp(original, (const char *)record->data + 4))
         return original;
-    return (const char *)record->data + Read32(record->data) + 5;
+    const char *translation = (const char *)record->data + Read32(record->data) + 5;
+    return DrawnWithDiscGlyphs((const unsigned char *)translation) ? original : translation;
 }
 
 const unsigned char *MgsLanguageGlyph(unsigned code, unsigned *descriptor)
