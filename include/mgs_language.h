@@ -19,5 +19,13 @@ void MgsLanguageCloseStream(void);
 void MgsLanguageCodecCaptionShown(const char *caption);
 int MgsLanguageCodecCaptionEnded(void);
 int MgsLanguageCodecAdvance(int script_waiting);
+/* Codec: a voice block's lines once its voice is skipped. The block (its
+ * stream) and each of its lines are told as they run; a line the pack has no
+ * text for shows the stream's captions for it, the next ones on each press */
+void MgsLanguageCodecBlock(unsigned disc, unsigned identity);
+void MgsLanguageCodecBlockEnd(void);
+void MgsLanguageCodecLine(void);
+const char *MgsLanguageCodecLineText(const char *script, const char *shown);
+const char *MgsLanguageCodecNextPart(void);
 
 #endif

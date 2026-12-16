@@ -4094,7 +4094,7 @@ index b6f487667d1008cf9a904d720123dab4de52a39e..e77f6d4550fe3eeca751f20833fbf9be
  
  #ifdef MGS_NATIVE
 diff --git a/source/menu/radio.c b/source/menu/radio.c
-index b5fac3114b2d656faa9033078310a00a8b62d74f..7fed238061702185fc376ab96fecbe313ec23cbf 100644
+index b5fac3114b2d656faa9033078310a00a8b62d74f..9bb377c34ac7affe33412d6ea9ed26689f1c37bf 100644
 --- a/source/menu/radio.c
 +++ b/source/menu/radio.c
 @@ -4,6 +4,8 @@
@@ -4148,7 +4148,53 @@ index b5fac3114b2d656faa9033078310a00a8b62d74f..7fed238061702185fc376ab96fecbe31
  #ifdef MGS_GODOT_SCENE
  #include "mgs_godot_codec.h"
  #include "mgs_godot_codec_actions.h"
-@@ -1378,6 +1405,9 @@ skip_fading:
+@@ -848,6 +875,20 @@ void sub_80041118(MenuWork *work)
+     font_update(kcb);
+ }
+ 
++#ifdef MGS_NATIVE
++/* a line of a voice block shown without its voice, made of several captions
++ * of the localized stream: the next one (MgsLanguageCodecNextPart) */
++static int ShowNextCaption(MenuWork *work)
++{
++    const char *part = MgsLanguageCodecNextPart();
++    if (!part)
++        return 0;
++    sub_80041118(work);
++    menu_radio_codec_helper__helper13_800410E4(work, (char *)part);
++    return 1;
++}
++#endif
++
+ int draw_radio_message(MenuWork *work, u_long *ot)
+ {
+     KCB  *kcb;
+@@ -1279,7 +1320,14 @@ skip_fading:
+                 case 1:
+                     if (pCharaStruct->field_14_bInExecBlock == 0)
+                     {
++#ifdef MGS_NATIVE
++                        /* a voice block's line without its voice: the stream's
++                         * captions where the pack has no text for it */
++                        menu_radio_codec_helper__helper13_800410E4(work,
++                            (char *)MgsLanguageCodecLineText((const char *)pCharaStruct->field_C_pScript, NULL));
++#else
+                         menu_radio_codec_helper__helper13_800410E4(work, pCharaStruct->field_C_pScript);
++#endif
+                         work->field_210_codec_state = 4;
+                         work->field_212 = pPad->status;
+                     }
+@@ -1317,6 +1365,9 @@ skip_fading:
+             || (ReiCodecTurboHeld(pPad->status, work->field_218->field_18) && !(GV_Time % 6))
+ #endif
+             )
++#ifdef MGS_NATIVE
++        if (!ShowNextCaption(work))
++#endif
+         {
+             menu_radio_codec_helper_helper8_80048044();
+             sub_80041118(work);
+@@ -1378,10 +1429,21 @@ skip_fading:
              if (!(pCharaStruct2->field_18 & 1) && (CODEC_IS(MGS_CODEC_SKIP) || (pPad->release & PAD_CROSS)
  #ifdef MGS_NATIVE
                  || ReiCodecTurboHeld(pPad->status, pCharaStruct2->field_18)
@@ -4158,7 +4204,19 @@ index b5fac3114b2d656faa9033078310a00a8b62d74f..7fed238061702185fc376ab96fecbe31
  #endif
                  ))
              {
-@@ -1412,11 +1442,17 @@ skip_fading:
++#ifdef MGS_NATIVE
++                /* the line goes on as text: the localized stream's captions
++                 * where the pack has no text for it, from the one shown */
++                menu_radio_codec_helper__helper13_800410E4(work,
++                    (char *)MgsLanguageCodecLineText((const char *)pCharaStruct2->field_C_pScript,
++                                                     (const char *)pCharaStruct2->field_10_subtitles));
++#else
+                 menu_radio_codec_helper__helper13_800410E4(work, pCharaStruct2->field_C_pScript);
++#endif
+                 dword_800ABAF8 = 8;
+                 pCharaStruct2->field_14_bInExecBlock = 0;
+                 pCharaStruct2->field_18 |= 0x100;
+@@ -1412,11 +1474,17 @@ skip_fading:
                      if (subtitles == NULL)
                      {
                          sub_80041118(work);
@@ -4176,7 +4234,7 @@ index b5fac3114b2d656faa9033078310a00a8b62d74f..7fed238061702185fc376ab96fecbe31
                          if (MgsLanguageStreamActive())
                              menu_radio_codec_helper__helper13_800410E4(work, subtitles);
                          else
-@@ -1425,6 +1461,10 @@ skip_fading:
+@@ -1425,6 +1493,10 @@ skip_fading:
                      }
                      pCharaStruct2->field_10_subtitles = subtitles;
                  }
@@ -4187,6 +4245,48 @@ index b5fac3114b2d656faa9033078310a00a8b62d74f..7fed238061702185fc376ab96fecbe31
              }
          }
          break;
+diff --git a/source/menu/radiomes.c b/source/menu/radiomes.c
+index 0cce659cf11ac91ad692f2a3696f07d319d9dbc1..7c8ac5d2100310b7473249ca468416ac711f3b15 100644
+--- a/source/menu/radiomes.c
++++ b/source/menu/radiomes.c
+@@ -3,6 +3,7 @@
+ #include <stdio.h>
+ #ifdef MGS_NATIVE
+ #include "mgs_language.h"
++#include "mgs_safety.h"
+ #endif
+ #include <stdlib.h>
+ #include <libapi.h>
+@@ -42,6 +43,9 @@ void radio_anim_with_subtitles_800471AC(menu_chara_struct *unk, unsigned char *p
+     ptr = menu_gcl_read_word_80047098(&faceUnk, ptr);
+     isSnake = faceCharaCode == SNAKE_NAME;
+     unk->field_C_pScript = ptr;
++#ifdef MGS_NATIVE
++    MgsLanguageCodecLine();
++#endif
+     printf("set chara code %d\n", faceCharaCode);
+     if (faceUnk >= 1)
+     {
+@@ -89,6 +93,9 @@ void radio_voice_80047330(menu_chara_struct *unk, unsigned char *pScript)
+ 
+     pScript += sizeof(unsigned int);
+     printf("voxcode %X\n", voxCode);
++#ifdef MGS_NATIVE
++    MgsLanguageCodecBlock(MgsSafetyDiscNumber(), voxCode);
++#endif
+     if ((unk->field_18 & 0x100) == 0)
+     {
+         SwEnterCriticalSection();
+@@ -106,6 +113,9 @@ void radio_voice_80047330(menu_chara_struct *unk, unsigned char *pScript)
+     {
+         menu_gcl_exec_block_800478B4(unk, pScript);
+     }
++#ifdef MGS_NATIVE
++    MgsLanguageCodecBlockEnd();
++#endif
+ }
+ 
+ void radio_sound_80047414(menu_chara_struct *unk, unsigned char *pScript)
 diff --git a/source/menu/weapon.c b/source/menu/weapon.c
 index 945c1c7b4b123abd260c74b701539a9796845a0f..a7aacc49c07ccc65b49b7ab740dc79eda6f84a0d 100644
 --- a/source/menu/weapon.c

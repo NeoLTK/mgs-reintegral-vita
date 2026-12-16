@@ -400,6 +400,160 @@ int MgsLanguageCodecAdvance(int script_waiting)
     return 1;
 }
 
+/* A Codec voice block whose voice is skipped (Cross, or Triangle held with
+ * the fast Codec) goes on as text: the Codec shows each of its lines from
+ * Integral's script, which a pack translates only where the donor's script
+ * had a text for that line. A PC release keeps most of its Codec text in its
+ * streams' captions only, so these lines came back in English. Such a line
+ * now shows the captions of the block's localized stream that belong to it:
+ * one line per caption, or the lines a marked caption ends (CAPTION_LINES);
+ * a line made of several captions shows them one per press, empty ones left
+ * out. */
+#define CODEC_CAPTIONS 128
+static struct {
+    int active, read; /* read: 1 when the captions serve, -1 when they cannot */
+    unsigned disc, identity, lines, count, used, part, last;
+    unsigned char ends[CODEC_CAPTIONS];
+    unsigned short at[CODEC_CAPTIONS];
+    char text[8192];
+} codec;
+
+void MgsLanguageCodecBlock(unsigned disc, unsigned identity)
+{
+    codec.active = voice_pack.file != NULL;
+    codec.disc = disc;
+    codec.identity = identity;
+    codec.lines = codec.part = codec.last = 0;
+    codec.read = 0;
+}
+
+void MgsLanguageCodecBlockEnd(void)
+{
+    codec.active = 0;
+}
+
+void MgsLanguageCodecLine(void)
+{
+    if (codec.active)
+        ++codec.lines;
+}
+
+/* the captions of a caption packet (ValidCaptions checked it) */
+static int CodecAddCaptions(const unsigned char *data)
+{
+    unsigned text = data[10] | data[11] << 8, font = Read32(data + 12);
+    while (text + 16 <= font) {
+        unsigned next = Read32(data + text), flags = Read32(data + text + 12);
+        if (!next && !Read32(data + text + 4) && !Read32(data + text + 8))
+            break;
+        const char *caption = (const char *)data + text + 16;
+        size_t length = strlen(caption);
+        if (codec.count == CODEC_CAPTIONS || codec.used + length + 1 > sizeof(codec.text))
+            return 0;
+        codec.ends[codec.count] = (flags & 0xffff0000u) == CAPTION_LINES ? flags & 0xff : 1;
+        codec.at[codec.count] = (unsigned short)codec.used;
+        memcpy(codec.text + codec.used, caption, length + 1);
+        codec.used += (unsigned)length + 1;
+        ++codec.count;
+        if (!next)
+            break;
+        text += next;
+    }
+    return 1;
+}
+
+static void CodecReadCaptions(void)
+{
+    codec.read = -1;
+    codec.count = codec.used = 0;
+    LanguageRecord *record = FindRecord(&voice_pack, VOX, codec.disc, codec.identity);
+    if (!record)
+        return;
+    LanguageRecord copy = *record;
+    if (!record->data) { /* not the stream playing: read for its captions only */
+        copy.data = NULL;
+        if (!LoadRecord(&voice_pack, &copy) || !ValidStream(&copy)) {
+            free(copy.data);
+            return;
+        }
+    }
+    int fits = 1;
+    for (unsigned offset = 0; fits && offset + 4 <= copy.size;) {
+        unsigned header = Read32(copy.data + offset), kind = header & 255, size = header >> 8;
+        if (kind == 0xf0)
+            break;
+        if (kind == 6)
+            fits = CodecAddCaptions(copy.data + offset + 4);
+        offset += size;
+    }
+    if (copy.data != record->data)
+        free(copy.data);
+    codec.read = fits && codec.count ? 1 : -1;
+}
+
+/* The captions of the block's line `line` (0 for the first): from the one
+ * after the caption that ends the line before (that same caption when it
+ * ends both) to the one that ends this line. */
+static int CodecLineCaptions(unsigned line, unsigned *first, unsigned *last)
+{
+    unsigned ended = 0;
+    int before = -1;
+    for (unsigned c = 0; c < codec.count; ++c) {
+        ended += codec.ends[c];
+        if (line && before < 0 && ended >= line)
+            before = (int)c;
+        if (ended > line) {
+            *last = c;
+            *first = !line ? 0 : before == (int)c ? c : (unsigned)before + 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int CodecEmpty(unsigned caption)
+{
+    return !codec.text[codec.at[caption]];
+}
+
+const char *MgsLanguageCodecLineText(const char *script, const char *shown)
+{
+    unsigned first, last;
+    codec.part = codec.last = 0;
+    if (!codec.active || !codec.lines || !script || MgsLanguageText(script) != script)
+        return script;
+    if (!codec.read)
+        CodecReadCaptions();
+    if (codec.read < 0 || !CodecLineCaptions(codec.lines - 1, &first, &last))
+        return script;
+    codec.part = first;
+    codec.last = last;
+    if (shown) { /* the voice stopped on one of them: the text goes on from there */
+        for (unsigned c = first; c <= last; ++c) {
+            if (!strcmp(shown, codec.text + codec.at[c])) {
+                codec.part = c;
+                break;
+            }
+        }
+    }
+    while (codec.part < codec.last && CodecEmpty(codec.part))
+        ++codec.part;
+    return codec.text + codec.at[codec.part];
+}
+
+const char *MgsLanguageCodecNextPart(void)
+{
+    if (!codec.active || codec.read <= 0)
+        return NULL;
+    unsigned next = codec.part + 1;
+    while (next <= codec.last && CodecEmpty(next))
+        ++next;
+    if (next > codec.last)
+        return NULL;
+    codec.part = next;
+    return codec.text + codec.at[next];
+}
+
 void MgsLanguageSelectStream(unsigned kind, unsigned disc, unsigned identity, unsigned sector)
 {
 #ifdef MGS_GODOT_SCENE
