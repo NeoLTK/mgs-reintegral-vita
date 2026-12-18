@@ -1,5 +1,6 @@
 /* Per-frame time accounting for the Vita port: a few coarse slots, summed in
- * microseconds and printed as per-frame averages. Cheap enough to stay on. */
+ * microseconds and printed as per-frame averages. Cheap enough to stay on;
+ * printed only with --vita-profile (vita_profile). */
 #ifndef VITA_PROFILE_H
 #define VITA_PROFILE_H
 
@@ -31,6 +32,11 @@ enum {
     VPROF_COUNT
 };
 
+/* --vita-profile: in log.txt, a report each second (these averages, the
+ * hitches, the sound, the renderer's and the VRAM copies' counters) and the
+ * debug commands of cmd.txt. Without it the log keeps the game's own lines
+ * and the port's events: about 150 KB an hour of play instead of 8 MB. */
+extern int vita_profile;
 uint64_t Vita_ProfileNow(void);
 void Vita_ProfileAdd(int slot, uint64_t microseconds);
 /* prints the averages over the frames since the last report, then resets */

@@ -75,6 +75,10 @@
 #                          plugin allows it)
 # --vita-game-any-core     the game thread free to move between cores (by default it
 #                          stays on the first one, away from the render thread)
+# --vita-profile           in ux0:data/mgs/log.txt, a report each second (time per frame,
+#                          hitches, sound, renderer, VRAM copies) and the debug commands of
+#                          ux0:data/mgs/cmd.txt; without it the log keeps the game's own
+#                          lines and the port's events
 # --vita-stealth           for tests: the stealth camouflage in the inventory at every
 #                          area, a loaded game included (saving keeps it in the save)
 # --vita-card-root=DIR     for tests: memory cards (bu00, bu10) and lastsave.txt under DIR

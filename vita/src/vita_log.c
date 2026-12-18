@@ -17,6 +17,7 @@
 #include <string.h>
 #include <sys/types.h>
 #include "vita_port.h"
+#include "vita_profile.h"
 
 #define RING_BYTES (256u * 1024u)
 #define CHUNK_BYTES (16u * 1024u)
@@ -84,9 +85,10 @@ static int WriterThread(SceSize args, void* argp) {
     while (running) {
         while (Drain()) {
         }
-        /* the debug commands' file, read here rather than on the game
-         * thread, where a memory card access could hold up a frame */
-        if (++pass % 5 == 0) {
+        /* the debug commands' file (with --vita-profile), read here rather
+         * than on the game thread, where a memory card access could hold up
+         * a frame */
+        if (vita_profile && ++pass % 5 == 0) {
             Vita_CommandsPoll();
         }
         sceKernelDelayThread(100 * 1000);

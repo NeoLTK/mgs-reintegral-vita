@@ -29,6 +29,7 @@
 #include <unistd.h>
 #include "vita_gpu_thread.h"
 #include "vita_port.h"
+#include "vita_profile.h"
 #include "vita_settings.h"
 #include "vita_shader.h"
 
@@ -415,6 +416,11 @@ static int HostMain(void) {
     if (Vita_SettingValue(SET_LATENCY)) {
         extern int vita_audio_queue_frames;
         vita_audio_queue_frames = 2048;
+    }
+    /* the log's reports each second and cmd.txt (vita_profile.h) */
+    if (HasArg("--vita-profile")) {
+        vita_profile = 1;
+        printf("[vita] a report each second in this log (--vita-profile)\n");
     }
     if (HasArg("--vita-stealth")) {
         vita_stealth = 1;

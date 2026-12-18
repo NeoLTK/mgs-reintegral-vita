@@ -28,6 +28,7 @@ static uint64_t frame_slots[VPROF_COUNT];
 static uint64_t worst_slots[VPROF_COUNT];
 static uint64_t worst_frame_us, last_frame_end;
 static unsigned hitches;
+int vita_profile;
 static SceUID game_thread = -1;
 /* the core the game thread ran on at each frame boundary (4: unknown), and
  * its core changes, for the report (vita_main.c PlaceThreads) */
@@ -74,6 +75,17 @@ static int OnGameThread(void) {
     return game_thread >= 0 && sceKernelGetThreadId() == game_thread;
 }
 
+static void ResetWindow(uint64_t now) {
+    for (int i = 0; i < VPROF_COUNT; ++i) {
+        totals[i] = 0;
+        counts[i] = 0;
+    }
+    audio_frames = 0;
+    hitches = 0;
+    worst_frame_us = 0;
+    window_start = now;
+}
+
 void Vita_ProfileReport(const char* tag) {
     uint64_t now = Vita_ProfileNow();
     unsigned frames = counts[VPROF_PRESENT] ? counts[VPROF_PRESENT] : 1;
@@ -116,14 +128,7 @@ void Vita_ProfileReport(const char* tag) {
     }
     Vita_GpuThreadCopyReport();
     Vita_RenderStatsReport(counts[VPROF_PRESENT]);
-    for (int i = 0; i < VPROF_COUNT; ++i) {
-        totals[i] = 0;
-        counts[i] = 0;
-    }
-    audio_frames = 0;
-    hitches = 0;
-    worst_frame_us = 0;
-    window_start = now;
+    ResetWindow(now);
 }
 
 /* debug commands written by the PC (VitaBridge) into ux0:data/mgs/cmd.txt:
@@ -308,17 +313,24 @@ int __wrap_VSync(int mode) {
     }
     last_frame_end = last_end;
     memset(frame_slots, 0, sizeof(frame_slots));
-    CountGameCore();
+    if (vita_profile) {
+        CountGameCore(); /* a system call each frame, for the report only */
+    }
 
-    if (++polls % 30 == 0) {
+    if (vita_profile && ++polls % 30 == 0) {
         uint64_t t = Vita_ProfileNow();
         PollCommands();
         Vita_ProfileAdd(VPROF_DEBUG, Vita_ProfileNow() - t);
     }
-    /* the self-test reports on its own schedule; the game every 60 frames */
+    /* the self-test reports on its own schedule; the game every 60 frames,
+     * with --vita-profile (otherwise the window only starts again) */
     if (counts[VPROF_PRESENT] >= 60) {
         uint64_t t = Vita_ProfileNow();
-        Vita_ProfileReport("game");
+        if (vita_profile) {
+            Vita_ProfileReport("game");
+        } else {
+            ResetWindow(t);
+        }
         Vita_ProfileAdd(VPROF_DEBUG, Vita_ProfileNow() - t);
     }
     return r;
