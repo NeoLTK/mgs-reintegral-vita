@@ -266,7 +266,10 @@ const char *MgsLanguageDescription(unsigned identity, int card_level)
    which the pack does not carry, and this disc's tables would draw other kanji:
    the save question after the end credits and the PocketStation screens are
    Japanese lines written again for the donor's tables. Latin text with a stray
-   such glyph stays translated. */
+   such glyph stays translated: a line counts as such when its ASCII letters
+   are at least 8 times its 2-byte codes (in the French pack built from the PC
+   release, its 3 French lines with such a glyph have 61 to 85 letters for 1
+   code, its 101 Japanese ones at most 7 letters for 4 codes or more). */
 static int DrawnWithDiscGlyphs(const unsigned char *text)
 {
     unsigned letters = 0, wide = 0, disc = 0;
