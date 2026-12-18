@@ -55,24 +55,6 @@ extern uint32_t vita_test_packets[];
 
 extern unsigned long psyz_scratchpad[256]; /* src/mgs_memory.c */
 
-/* "geometry 8" (renderer debug command): per-frame counts and the time of
- * the captures, printed every 60 frames */
-volatile int vita_geometry_profile;
-extern uint64_t Vita_ProfileNow(void);
-static struct {
-    unsigned frames, captures, captured, projects, copies, midpoints, gets, areas, sets;
-    /* copies whose source had no geometry: from the packets (a joint's corner
-     * taken from a parent face, trans.c), from the scratchpad (a vertex behind
-     * the near plane) */
-    unsigned copy_misses_packets, copy_misses_spad;
-    uint64_t capture_us;
-    /* faces of whole-pixel area 0, by float area: <0.25, <1, <4, <16, more */
-    unsigned degenerate[5], degenerate_front;
-    /* such faces facing the camera on Snake's body, on the other characters,
-     * whatever the setting */
-    unsigned thin_player, thin_npc;
-} prof;
-
 /* an entry of the hash table (keys outside the scratchpad and the packets) */
 typedef struct {
     const void* address;
@@ -219,31 +201,12 @@ void MgsTextureCorrectionBegin(int frame)
     current->gen++;
     current->count = 0;
     current->hash_count = 0;
-    if (vita_geometry_profile && ++prof.frames >= 60) {
-        unsigned n = prof.frames;
-        printf("[geom] per frame: %u captures (%u vertices, %.2f ms), %u projections, %u copies, "
-               "%u midpoints, %u areas, %u sets, %u lookups; %u packet entries, %u hash slots\n",
-               prof.captures / n, prof.captured / n, prof.capture_us / 1000.0 / n,
-               prof.projects / n, prof.copies / n, prof.midpoints / n, prof.areas / n,
-               prof.sets / n, prof.gets / n, current->capacity, current->hash_capacity);
-        printf("[geom] copies without geometry per frame: %u from packets, %u from the "
-               "scratchpad\n",
-               prof.copy_misses_packets / n, prof.copy_misses_spad / n);
-        printf("[geom] faces of whole-pixel area 0 per frame, by float area (PS1 px2): "
-               "<0.25 %u, <1 %u, <4 %u, <16 %u, more %u; front-facing %u, on Snake %u, "
-               "on other characters %u\n",
-               prof.degenerate[0] / n, prof.degenerate[1] / n, prof.degenerate[2] / n,
-               prof.degenerate[3] / n, prof.degenerate[4] / n, prof.degenerate_front / n,
-               prof.thin_player / n, prof.thin_npc / n);
-        memset(&prof, 0, sizeof(prof));
-    }
 }
 
 static void SetVertex(const void *xy, PsyzProjectedVertex vertex)
 {
     if (!correction_enabled || !xy)
         return;
-    prof.sets++;
     if (InScratchpad(xy)) {
         SpadEntry* s = SpadSlot(xy);
         memcpy(&s->xy, xy, sizeof(s->xy));
@@ -289,7 +252,6 @@ int MgsTextureCorrectionGet(const void *xy, PsyzProjectedVertex *vertex)
     uint32_t packed;
     if (!correction_enabled || !xy)
         return 0;
-    prof.gets++;
     memcpy(&packed, xy, sizeof(packed));
     if (InScratchpad(xy)) {
         const SpadEntry* s = SpadSlot(xy);
@@ -350,23 +312,13 @@ void MgsTextureCorrectionObjects(const void *objs)
 int MgsTextureCorrectionArea(const void *const xy[4], int original)
 {
     if (!precision_enabled) return original;
-    /* (the characters' are counted while profiling, culled or not) */
-    if (original == 0 && !thin_here && !(vita_geometry_profile && (player_here || npc_here)))
+    if (original == 0 && !thin_here)
         return 0;
-    prof.areas++;
     PsyzProjectedVertex vertices[4];
     for (int i = 0; i < 4; ++i)
         if (!MgsTextureCorrectionGet(xy[i], &vertices[i])) return original;
     float area = (vertices[1].x - vertices[0].x) * (vertices[2].y - vertices[0].y) -
                  (vertices[1].y - vertices[0].y) * (vertices[2].x - vertices[0].x);
-    if (vita_geometry_profile && original == 0) {
-        float a = fabsf(area);
-        prof.degenerate[a < 0.25f ? 0 : a < 1.0f ? 1 : a < 4.0f ? 2 : a < 16.0f ? 3 : 4]++;
-        prof.degenerate_front += area > 0;
-        prof.thin_player += player_here && area > 0;
-        prof.thin_npc += npc_here && area > 0;
-    }
-    if (original == 0 && !thin_here) return 0;
     /* Preserve visible subpixel faces when the integer packet collapses to a line. */
     return area > 0 ? (int)ceilf(area) : (int)floorf(area);
 }
@@ -416,7 +368,6 @@ static inline PsyzProjectedVertex Project(const Projection *p, const SVECTOR *ve
 void MgsTextureCorrectionCapture(const SVECTOR *vertices, int count, const DVECTOR *xy)
 {
     if (!correction_enabled) return;
-    uint64_t t0 = vita_geometry_profile ? Vita_ProfileNow() : 0;
     Projection p = ReadProjection();
     if (count > 0 && InScratchpad(xy) && InScratchpad(xy + count - 1)) {
         /* libdg's case: the GTE results in the scratchpad, written straight */
@@ -431,17 +382,11 @@ void MgsTextureCorrectionCapture(const SVECTOR *vertices, int count, const DVECT
         for (int i = 0; i < count; ++i)
             SetVertex(xy + i, Project(&p, vertices + i));
     }
-    if (vita_geometry_profile) {
-        prof.captures++;
-        prof.captured += (unsigned)count;
-        prof.capture_us += Vita_ProfileNow() - t0;
-    }
 }
 
 void MgsTextureCorrectionProject(const void *xy, const SVECTOR *vertex)
 {
     if (!correction_enabled) return;
-    prof.projects++;
     Projection p = ReadProjection();
     SetVertex(xy, Project(&p, vertex));
 }
@@ -449,14 +394,8 @@ void MgsTextureCorrectionProject(const void *xy, const SVECTOR *vertex)
 void MgsTextureCorrectionCopy(const void *destination, const void *source)
 {
     if (!correction_enabled) return;
-    prof.copies++;
     PsyzProjectedVertex vertex = {0};
-    if (!MgsTextureCorrectionGet(source, &vertex)) {
-        if (InScratchpad(source))
-            prof.copy_misses_spad++;
-        else
-            prof.copy_misses_packets++;
-    }
+    MgsTextureCorrectionGet(source, &vertex); /* left at 0 without geometry */
     SetVertex(destination, vertex);
 }
 
@@ -468,19 +407,16 @@ void MgsTextureCorrectionCopy(const void *destination, const void *source)
  * culled one: the joint then had no geometry, was drawn in whole pixels
  * between parts drawn at their exact positions, and left a crack at the
  * waist, elbows and knees. A parent model's culled faces keep their geometry
- * too, as RE:INTEGRAL keeps it for every face. Off ("geometry" debug
- * command, bit 32): the earlier behaviour, for A/B tests. */
-volatile int vita_geometry_keep_culled = 1;
+ * too, as RE:INTEGRAL keeps it for every face. */
 
 int MgsTextureCorrectionKeepCulled(void)
 {
-    return correction_enabled && vita_geometry_keep_culled;
+    return correction_enabled;
 }
 
 void MgsTextureCorrectionMidpoint(const void *destination, const void *first, const void *second)
 {
     if (!correction_enabled) return;
-    prof.midpoints++;
     PsyzProjectedVertex a, b, midpoint = {0};
     if (MgsTextureCorrectionGet(first, &a) && MgsTextureCorrectionGet(second, &b)) {
         double depth = (double)a.depth + b.depth;

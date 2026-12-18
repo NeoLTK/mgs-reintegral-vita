@@ -75,10 +75,8 @@ static volatile unsigned front_tail; /* frames finished, by the mixer thread */
 
 int vita_audio_threaded = 1; /* 0: --vita-audio-sync */
 static bool threaded;        /* the mixer thread runs */
-static int mixer_priority = 191; /* "mixprio N" changes it */
+static const int mixer_priority = 191;
 extern int vita_core3;           /* vita_main.c: the system's core when allowed */
-/* debug command "audiosync 1": both stages on the game thread for a while */
-volatile int vita_audio_sync_request;
 static SceUID mixer = -1, mixer_sema = -1;
 static volatile bool mixer_busy;
 
@@ -435,7 +433,7 @@ void Psyz_AudioPump(void) {
     }
     ObserveRefill(queued);
     pumping = true;
-    if (threaded && !vita_audio_sync_request) {
+    if (threaded) {
         MixFront((unsigned)frames);
     } else {
         DrainMixer();
@@ -457,7 +455,7 @@ void Psyz_AudioPumpWait(void) {
         return;
     }
     pumping = true;
-    if (threaded && !vita_audio_sync_request && !Psyz_ClockDeterministic()) {
+    if (threaded && !Psyz_ClockDeterministic()) {
         MixFront((unsigned)frames);
     } else {
         DrainMixer();
@@ -474,12 +472,6 @@ void Psyz_AudioPause(void) {
 }
 
 void Psyz_AudioUnpause(void) { paused = false; }
-
-/* debug command "mixprio N" (vita_render_gxm.c) */
-int Vita_AudioSetMixerPriority(int priority) {
-    mixer_priority = priority;
-    return mixer >= 0 ? sceKernelChangeThreadPriority(mixer, priority) : -1;
-}
 
 int Psyz_AudioSetOutputSuppressed(int value) {
     if (!Psyz_ClockDeterministic()) {

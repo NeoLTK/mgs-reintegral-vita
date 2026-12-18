@@ -404,7 +404,10 @@ static void WaitPresents(uint32_t number) {
  *
  * "vramcopy N" (debug command): 0 as before (StoreImage and DrawSync(0)
  * wait), 1 the copy answers (the default), 3 and each answer is checked
- * against the renderer's words, which the game then gets. */
+ * against the renderer's words, which the game then gets. The copy must
+ * follow every way the renderer writes the VRAM: 3 tells on the console
+ * whether it still does (330 answers, none differing, in the tank fight on
+ * 2026-12-13), 0 whether a wrong picture comes from it. */
 
 #define CLAMP_INT(v, lo, hi) ((v) < (lo) ? (lo) : (v) > (hi) ? (hi) : (v))
 
@@ -682,8 +685,6 @@ static bool NodeValid(const OtNode* n) { return (uintptr_t)n >= 0x01000000u; }
 static PsyzGeometryCallback geometry_callback;
 static uint32_t* geom_scratch;
 static uint32_t geom_capacity; /* words */
-/* "geometry 4" (renderer debug command): no lookups, to time them */
-volatile int vita_geometry_lookups = 1;
 /* the size walks' time with lookups, microseconds (read by the stats report) */
 static uint64_t geom_lookup_us;
 
@@ -745,7 +746,7 @@ static void QueueOrderingTable(const OtNode* first) {
     uint32_t words = 0, nodes = 0, size, advance, copied = 0, *out, geom_used = 0;
     const uint32_t *g, *g_end;
     OtRecord* r;
-    bool lookups = geometry_callback && vita_geometry_lookups;
+    bool lookups = geometry_callback != NULL;
     uint64_t t0 = lookups ? Vita_ProfileNow() : 0;
     for (;;) {
         if (!NodeValid(n) || ++nodes > OT_MAX_NODES || n->len > OT_MAX_PACKET) {

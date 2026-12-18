@@ -365,7 +365,7 @@ index 431cbfbdd76bff908e1a3f7d96afeff1b57fc9e8..18016649b712b0ea23ef8c5e2efd7165
  static int DecodeBlock(PsyzMdecInput *input, const unsigned char quant[64],
                         const short scale[64], int16_t block[64])
 diff --git a/psyz/src/psyz/psyz_spu.c b/psyz/src/psyz/psyz_spu.c
-index 9e538e09321bd95097c94f11fa3008cf58f4be1f..0c338ee55806ca2c9aa5b3a31f0a96e3e3e3bd7a 100644
+index 9e538e09321bd95097c94f11fa3008cf58f4be1f..585fbb235b20aa5e7d6c3d57a63951d9562b068f 100644
 --- a/psyz/src/psyz/psyz_spu.c
 +++ b/psyz/src/psyz/psyz_spu.c
 @@ -53,6 +53,19 @@ static struct {
@@ -502,16 +502,12 @@ index 9e538e09321bd95097c94f11fa3008cf58f4be1f..0c338ee55806ca2c9aa5b3a31f0a96e3
      const int input[2] = {input_left, input_right};
      const u16 same_src[2] = {r->dLSAME, r->dRSAME};
      const u16 diff_src[2] = {r->dRDIFF, r->dLDIFF};
-@@ -443,21 +493,31 @@ static void read_cd_frame(int* left, int* right) {
+@@ -443,13 +493,15 @@ static void read_cd_frame(int* left, int* right) {
      }
  }
  
 -// generate one frame at 44100hz with voices mix, cd playback and volume control
 -static void spu_tick(short* out) {
-+/* profiling only (Vita port, "spu N" debug command): parts of the mixer to
-+ * skip -- 1 reverb, 2 capture, 4 voices, 8 volume sweeps, 16 CD audio */
-+int Psyz_SpuDebugSkip;
-+
 +/* Vita port: one sample in two stages (see PsyzSpuFrame). Back to back, as
 + * spu_tick runs them, they compute what the single stage did: the sums are
 + * the same integers added in another order, and each stage reads the
@@ -523,24 +519,9 @@ index 9e538e09321bd95097c94f11fa3008cf58f4be1f..0c338ee55806ca2c9aa5b3a31f0a96e3
      int reverb_input_left = 0, reverb_input_right = 0;
 -    int reverb_output[2];
      int cd_left, cd_right;
--    volume_tick(rxx);
--    read_cd_frame(&cd_left, &cd_right);
-+    if (!(Psyz_SpuDebugSkip & 8))
-+        volume_tick(rxx);
-+    if (!(Psyz_SpuDebugSkip & 16))
-+        read_cd_frame(&cd_left, &cd_right);
-+    else
-+        cd_left = cd_right = 0;
- 
-     // decode+resample, scale volume by ADSR envelope, then mix voices
-     short v1_sample = 0, v3_sample = 0;
-     for (int v = 0; v < PSYZ_SPU_NUM_VOICES; v++) {
--        if (!spu.voice[v].active)
-+        if (!spu.voice[v].active || (Psyz_SpuDebugSkip & 4))
-             continue;
-         short s = spu_voice_step(&spu.voice[v], rxx->voice[v].pitch, spu.ram);
-         spu_voice_envelope_step(&spu.voice[v]);
-@@ -490,25 +550,31 @@ static void spu_tick(short* out) {
+     volume_tick(rxx);
+     read_cd_frame(&cd_left, &cd_right);
+@@ -490,19 +542,23 @@ static void spu_tick(short* out) {
          reverb_input_left = reverb_input_right = 0;
      }
  
@@ -570,30 +551,15 @@ index 9e538e09321bd95097c94f11fa3008cf58f4be1f..0c338ee55806ca2c9aa5b3a31f0a96e3
 +    frame->reserved = 0;
  
      // Capture buffers back to SPU RAM, as per real hardware
--    write_capture(0, (short)cd_left);
--    write_capture(1, (short)cd_right);
--    write_capture(2, v1_sample);
--    write_capture(3, v3_sample);
-+    if (!(Psyz_SpuDebugSkip & 2)) {
-+        write_capture(0, (short)cd_left);
-+        write_capture(1, (short)cd_right);
-+        write_capture(2, v1_sample);
-+        write_capture(3, v3_sample);
-+    }
- 
-     // SPUSTAT bit 11 flips when capture_pos crosses 0x200
-     unsigned prev_pos = spu.capture_pos;
-@@ -518,6 +584,26 @@ static void spu_tick(short* out) {
+     write_capture(0, (short)cd_left);
+@@ -518,6 +574,23 @@ static void spu_tick(short* out) {
      }
  }
  
 +static void spu_back(const PsyzSpuFrame* frame, short* out) {
 +    int left_sum = frame->dry[0], right_sum = frame->dry[1];
 +    int reverb_output[2];
-+    if (!(Psyz_SpuDebugSkip & 1))
-+        reverb_tick(frame->reverb_in[0], frame->reverb_in[1], reverb_output);
-+    else
-+        reverb_output[0] = reverb_output[1] = 0;
++    reverb_tick(frame->reverb_in[0], frame->reverb_in[1], reverb_output);
 +    left_sum += reverb_mul(reverb_output[0], (u16)frame->reverb_vol[0]);
 +    right_sum += reverb_mul(reverb_output[1], (u16)frame->reverb_vol[1]);
 +    out[0] = clamp16(((long long)left_sum * frame->main_vol[0]) >> 15);
@@ -610,7 +576,7 @@ index 9e538e09321bd95097c94f11fa3008cf58f4be1f..0c338ee55806ca2c9aa5b3a31f0a96e3
  void Psyz_SpuPullSamples(short* out, int num_frames) {
      if (!spu.initialized) {
          memset(out, 0, num_frames * 2 * sizeof(short));
-@@ -529,7 +615,10 @@ void Psyz_SpuPullSamples(short* out, int num_frames) {
+@@ -529,7 +602,10 @@ void Psyz_SpuPullSamples(short* out, int num_frames) {
  }
  
  static void service_spu_irq(void (*service)(void)) {
@@ -622,7 +588,7 @@ index 9e538e09321bd95097c94f11fa3008cf58f4be1f..0c338ee55806ca2c9aa5b3a31f0a96e3
          Psyz_KernelPoll();
          if (service) {
              service();
-@@ -559,3 +648,40 @@ void Psyz_SpuPullSamplesServiced(short* out, int num_frames,
+@@ -559,3 +635,40 @@ void Psyz_SpuPullSamplesServiced(short* out, int num_frames,
          service_spu_irq(service);
      }
  }
