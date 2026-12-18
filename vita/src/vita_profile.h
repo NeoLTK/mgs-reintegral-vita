@@ -21,7 +21,6 @@ enum {
     VPROF_CDVBL,   /* Psyz_CdVBlank: CD and XA sector delivery */
     VPROF_KERNEL,  /* Psyz_KernelVBlank: interrupt handlers, threads run */
     /* inside the game's time (VPROF_GAME), spent in the renderer: */
-    VPROF_PRIMS,   /* Draw_PushPrim: primitive emission */
     VPROF_XFER,    /* Draw_LoadImage/StoreImage/MoveImage/ClearImage */
     VPROF_GPUWAIT, /* sceGxmFinish: the CPU waiting for the GPU */
     /* inside VPROF_AUDIO: */

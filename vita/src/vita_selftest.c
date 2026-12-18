@@ -1,10 +1,10 @@
 /* --vita-selftest: exercises the port layer without the game's discs.
  *
  * Runs on the host fiber like the game would, through the same PSY-Q calls
- * the game makes: the software rasterizer (flat, gouraud, textured and
- * semi-transparent primitives, VRAM uploads), the GXM presentation, the frame
- * pacing, the pads (SDL gamepad + rear touch for L2/R2) and the audio device.
- * Draws a moving scene with one lamp per pad button for 20 seconds (or until
+ * the game makes: the renderer (flat, gouraud, textured and semi-transparent
+ * primitives, VRAM uploads), the presentation, the frame pacing, the pads
+ * (the screen's sides as L2 and R2) and the audio device. Draws a moving
+ * scene with one lamp per pad button for 720 frames, 12 seconds (or until
  * START + SELECT), and logs frame timings once per second. */
 
 #include <psyz.h>
@@ -59,18 +59,8 @@ int Vita_SelfTest(void) {
     printf("[selftest] audio init: %s\n", Psyz_AudioInit() == 0 ? "ok" : "FAILED");
 
     MakeTexture();
-    {
-        /* GXM diagnostics: the copy of this upload writes raw fetched fields */
-        extern int vita_gxm_debug_mode __attribute__((weak));
-        if (&vita_gxm_debug_mode) {
-            vita_gxm_debug_mode = 0; /* 1: raw fetched fields */
-        }
-        LoadImage(&tex_rect, (u_long*)texture);
-        DrawSync(0);
-        if (&vita_gxm_debug_mode) {
-            DrawSync(0);
-        }
-    }
+    LoadImage(&tex_rect, (u_long*)texture);
+    DrawSync(0);
 
     for (int frame = 0; frame < FRAMES; ++frame) {
         unsigned pad = PadRead(0);

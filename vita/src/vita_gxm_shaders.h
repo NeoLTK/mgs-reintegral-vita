@@ -118,12 +118,6 @@ static const char psx_v_w_cg[] =
     "        discard;\n" \
     "    int word = 0;\n" \
     "    if (copy) {\n" \
-    "        if (uParams.w > 0.5) {\n" \
-    "            float2 duv = (floor(vTex.xy) + 0.5) * float2(1.0 / 1024.0, 1.0 / 512.0);\n" \
-    "            float4 dt = tex2D<float4>(vram, duv);\n" \
-    "            outColor = unsigned char4(int4(floor(dt * float4(31.0, 31.0, 31.0, 1.0) + 0.5)));\n" \
-    "            return;\n" \
-    "        }\n" \
     "        word = VramWord(vram, (int)floor(vTex.x), (int)floor(vTex.y));\n" \
     "    } else if (!untextured) {\n" \
     "        int u = ((int)floor(vTex.x + 0.0009765625)) & 255;\n" \
@@ -266,7 +260,7 @@ static const char tex_opaque_f_w_cg[] = TEX_OPAQUE_F_SOURCE(MOD_W);
  * blend applying to STP texels only. A transparent texel or a masked pixel
  * writes back the colour already there, which leaves what a discard would,
  * without making the primitive punch-through (measured neutral to slightly
- * faster with "abtest 7" on 2026-12-10; the same trick on opaque textured
+ * faster, every other frame on the console on 2026-12-10; the same trick on opaque textured
  * primitives made them slower: translucent costs more than punch-through) */
 #define TEX_NATIVE_F_SOURCE(MOD) \
     "__nativecolor void main(float4 vColor : TEXCOORD0, float2 vUV : TEXCOORD1,\n" \
@@ -318,8 +312,9 @@ static const char tex_fbself_f_cg[] =
 
 /* textured and semi-transparent with a palette whose every entry is 0x0000
  * or has the STP bit (smoke, blasts, splashes): every texel blends, so the
- * GPU's fixed-function blending does the PS1 mode, one program per mode
- * (BlendInfoOf), much shorter than the programmable blending above. A
+ * GPU's fixed-function blending does the PS1 mode (BlendInfoOf), much
+ * shorter than the programmable blending above: this program for B/2+F/2,
+ * tex_qblend_f for the other modes, with the PS1's 5-bit sums. A
  * transparent texel (alpha 0) adds nothing. uBlend.y: the mode's source
  * factor (premultiplied here), uBlend.z: the alpha written, which sets the
  * mask bit as the STP texel does and, for B/2+F/2, is the destination's

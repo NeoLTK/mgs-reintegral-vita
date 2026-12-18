@@ -81,10 +81,7 @@ enum {
     PROG_FLAT_NATIVE,
     PROG_COPY,
     PROG_TEX_OPAQUE,
-    PROG_TEX_BLEND0, /* + the PS1 mode (0-3): fixed-function blending */
-    PROG_TEX_BLEND1,
-    PROG_TEX_BLEND2,
-    PROG_TEX_BLEND3,
+    PROG_TEX_BLEND0,  /* fixed-function blending, PS1 mode 0 (B/2 + F/2) */
     PROG_TEX_QBLEND1, /* + the mode - 1 (1-3): the same with the PS1's 5-bit sums */
     PROG_TEX_QBLEND2,
     PROG_TEX_QBLEND3,
@@ -96,9 +93,8 @@ enum {
     PROG_COUNT
 };
 #define IS_TEX_BLEND(prog) ((prog) >= PROG_TEX_BLEND0 && (prog) <= PROG_TEX_QBLEND3)
-/* the PS1 mode of a PROG_TEX_BLEND* or PROG_TEX_QBLEND* program */
-#define BLEND_MODE_OF(prog) \
-    ((prog) >= PROG_TEX_QBLEND1 ? (prog) - PROG_TEX_QBLEND1 + 1 : (prog) - PROG_TEX_BLEND0)
+/* the PS1 mode of a PROG_TEX_BLEND0 or PROG_TEX_QBLEND* program */
+#define BLEND_MODE_OF(prog) ((prog) >= PROG_TEX_QBLEND1 ? (prog) - PROG_TEX_QBLEND1 + 1 : 0)
 
 #define BLEND_NONE 4 /* semi-transparency modes 0-3, or none */
 
@@ -116,46 +112,39 @@ enum {
 
 bool InitPlatform(void);
 
-/* 1: VRAM copies write the raw texture fields (diagnostics) */
-int vita_gxm_debug_mode;
-/* --vita-gpu-timing: waits for the GPU after each scene to time it */
-int vita_gxm_gpu_timing;
-/* the PS1 VRAM copy and the GXM palettes in CDRAM, which the GPU reads
- * faster than main memory: 2.4 ms of GPU less per frame at 3x (2026-12-11,
- * demo, 15.6 against 13.2 ms); --vita-vram-lpddr puts them back */
-int vita_gxm_vram_cdram = 1;
-/* "opaquepal 0|1": opaque textured program for CLUTs without 0x0000;
- * "nodiscard 0|1": the opaque program everywhere (measurement only, wrong
- * picture); "presentclear 0|1": the display scene clears before drawing */
-static int opaque_palettes = 1, debug_nodiscard, present_clear = 1;
+/* "gputiming 1|2" (debug command): a full GPU sync after the fb scenes and
+ * after the display scene, timed; 2: each fb scene too, by its rank */
+static int gpu_timing;
+/* The fast paths whose result rests on what is tracked or approximated along
+ * the frame can each be turned off at run time ("name 0", see
+ * Vita_RenderCommand), the primitive then going through the general path:
+ * to tell whether a wrong picture comes from one of them, where it shows,
+ * without a new build. All on by default; each was measured on the console
+ * when it came in (the comments where they act). */
+static int opaque_palettes = 1;     /* "opaquepal": CLUTs without 0x0000 drawn opaque */
+static int footprint_opaque = 1;    /* "footprint": texel footprints (FootprintOpaque) */
+static int fixed_blend = 1;         /* "fixedblend": GPU blending when every texel blends */
+static int pblend = 1;              /* "pblend": a flat primitive's blend in its own palette */
+static int trim_fixed = 1;          /* "trim": blends trimmed to texels that add (TrimFixedBlend) */
+static int fb_self = 1;             /* "fbself": polygons sampling their own pixels, from the tile */
+static int fb_polygon_feedback = 1; /* "fbpoly": polygons sampling fb, see solid_x0 */
+static int war_mode = 1;            /* "warbreak 0|1|2": see BeforeFbWrite */
+static int war_near = 1;            /* "warnear": see MarkDrawn */
+static int gpu_moves_on = 1;        /* "gpumove": MoveImage by the GPU's transfers */
+static int defer_moves = 1;         /* "defermove": those at the end of the frame (FlushMoves) */
+static int fb_reads_on = 1;         /* "fbread": 15-bit pages the GPU drew sampled from fb */
 static bool last_palette_opaque;
 /* the transparent (0x0000) entries of the last palette: 4-bit CLUTs as a mask
  * of the 16 indices, 8-bit ones as a 64-bit bloom (bit = index & 63) */
 static uint16_t last_palette_transp4;
 static uint64_t last_palette_transp8;
-/* "footprint 0|1": the opaque program for textured primitives whose texels
- * include no transparent one (see FootprintOpaque) */
-/* on: in play the GPU is the limit at 3x. On the dock seen from the water
- * (650 primitives, 2026-12-11) the discards cost 7.8 of the scene's 16 ms;
- * the footprints save 3.1 ms of them for 0.4 ms more on the render thread,
- * which waits for the GPU anyway: 52 -> 56 fps. In the demo of 2026-12-10,
- * limited by its screen effects, they changed nothing. */
-static int footprint_opaque = 1;
-/* "fixedblend 0|1": semi-transparent textured primitives whose palette makes
- * every texel blend (last_palette_all_stp) drawn with fixed-function
- * blending (PROG_TEX_BLEND*) instead of programmable blending; "abtest 12":
- * every other frame */
-static int fixed_blend = 1;
+/* every word of the last palette is 0x0000 or has the STP bit: every texel of
+ * a semi-transparent primitive blends (fixed-function blending, see FastState) */
 static bool last_palette_all_stp;
-/* "ps1add 0|1": B+F, B-F and B+F/4 of those with the PS1's 5-bit sums
- * (PROG_TEX_QBLEND*, see tex_qblend_f_cg); "abtest 15": every other frame */
-static int ps1_add = 1;
-/* "pblend 0|1": a flat primitive's fixed-function blend computed in a palette
- * of its own (PROG_TEX_PBLEND*, GetBlendPalette): the program only samples.
- * The 5-bit sums cost about half as much again as the 8-bit blend per pixel
- * when computed by the program (2026-12-13, s05a); "abtest 16": every other
- * frame */
-static int pblend = 1;
+/* a flat primitive's fixed-function blend computed in a palette of its own
+ * (PROG_TEX_PBLEND*, GetBlendPalette): the program only samples. The 5-bit
+ * sums cost about half as much again as the 8-bit blend per pixel when the
+ * program computes them (2026-12-13, s05a) */
 static unsigned stats_pblend, stats_blend_palettes;
 /* the semi-transparent primitives of the frames reported, by the way they
  * blend, with their area in PS1 pixels (an internal pixel is 1/scale^2):
@@ -167,9 +156,6 @@ static double semi_area[SEMI_KINDS];
 static bool fp_pending; /* the last textured primitive's texel rectangle: */
 static uint16_t fp_tpage;
 static int fp_umin, fp_umax, fp_vmin, fp_vmax;
-/* fb rows at their own width (3072 at 3x): a power-of-two pitch (4096) cost
- * about 2 fps at 3x (2026-12-11 A/B on the demo: 52.9 against 50.9) */
-int vita_gxm_fb_tight = 1;
 int vita_gxm_scale_override; /* --vita-scale2|3: internal scale (0: from the output size) */
 static uint64_t gpu_fb_us, gpu_display_us;
 /* where the present's time goes on the thread that renders (microseconds,
@@ -178,8 +164,8 @@ static uint64_t gpu_fb_us, gpu_display_us;
 static uint64_t present_end_us, present_begin_us, present_display_us, present_queue_us,
     present_next_us;
 /* gputiming 2: GPU time of each fb scene by its rank in the frame */
-static uint64_t gpu_scene_us[2][3];
-static unsigned gpu_scene_n[2][3];
+static uint64_t gpu_scene_us[3];
+static unsigned gpu_scene_n[3];
 
 typedef struct {
     float x, y, u, v;   /* aPosUV: VRAM pixel coordinates, texel coordinates */
@@ -302,14 +288,6 @@ static int upload_count;
 /* GXM palettes converted from CLUTs, per frame (the GPU reads them later) */
 static GpuBlock palette_block[2];
 static unsigned fb_scenes_this_frame;
-/* "syncprobe 1" (see SyncProbe) */
-static int debug_syncprobe;
-#define PROBE_MAX 8
-static int probe_count[PROBE_MAX];
-static char probe_map[PROBE_MAX][256];
-static int probe_n;
-static unsigned probe_frames, probe_leaks;
-static bool probe_band;
 static uint8_t *palette_cursor, *palette_end;
 static PaletteEntry palette_cache[PALETTE_CACHE];
 static uint32_t palette_epoch = 1;
@@ -355,9 +333,6 @@ static FragProgram programs[PROG_COUNT] = {
     [PROG_COPY] = {"copy_f", copy_f_cg, false},
     [PROG_TEX_OPAQUE] = {"tex_opaque_f", tex_opaque_f_cg, false},
     [PROG_TEX_BLEND0] = {"tex_blend_f", tex_blend_f_cg, false, 1},
-    [PROG_TEX_BLEND1] = {"tex_blend_f", tex_blend_f_cg, false, 2},
-    [PROG_TEX_BLEND2] = {"tex_blend_f", tex_blend_f_cg, false, 3},
-    [PROG_TEX_BLEND3] = {"tex_blend_f", tex_blend_f_cg, false, 4},
     [PROG_TEX_QBLEND1] = {"tex_qblend_f", tex_qblend_f_cg, false, 2},
     [PROG_TEX_QBLEND2] = {"tex_qblend_f", tex_qblend_f_cg, false, 3},
     [PROG_TEX_QBLEND3] = {"tex_qblend_f", tex_qblend_f_cg, false, 4},
@@ -383,9 +358,6 @@ static FragProgram programs_w[PROG_COUNT] = {
     [PROG_COPY] = {"copy_f", NULL, false},
     [PROG_TEX_OPAQUE] = {"tex_opaque_f_w", tex_opaque_f_w_cg, false},
     [PROG_TEX_BLEND0] = {"tex_blend_f_w", tex_blend_f_w_cg, false, 1},
-    [PROG_TEX_BLEND1] = {"tex_blend_f_w", tex_blend_f_w_cg, false, 2},
-    [PROG_TEX_BLEND2] = {"tex_blend_f_w", tex_blend_f_w_cg, false, 3},
-    [PROG_TEX_BLEND3] = {"tex_blend_f_w", tex_blend_f_w_cg, false, 4},
     [PROG_TEX_QBLEND1] = {"tex_qblend_f_w", tex_qblend_f_w_cg, false, 2},
     [PROG_TEX_QBLEND2] = {"tex_qblend_f_w", tex_qblend_f_w_cg, false, 3},
     [PROG_TEX_QBLEND3] = {"tex_qblend_f_w", tex_qblend_f_w_cg, false, 4},
@@ -412,13 +384,6 @@ static int bound_prog = -1; /* programs set in the current scene (+PROG_COUNT: t
  * (Vita_RenderPacketGeometry); without it, the game's lookup is called here. */
 static PsyzGeometryCallback geom_callback;
 static bool geom_precision, geom_textures; /* what the game enabled */
-/* "geometry N" (A/B tests): bit 0 precision, bit 1 textures, of those
- * enabled; 4 no lookups at DrawOTag, 8 the game side's counts and timings,
- * thin faces (vita_texture_correction.c, --vita-geometry-thin-faces=N) 16
- * drawn everywhere, 128 on the characters, 64 on Snake only, none of them
- * culled everywhere; 32 the culled faces of parent models without geometry
- * (the earlier behaviour: cracks at the joints of characters) */
-static int geom_debug = 3;
 /* RE:INTEGRAL's channel state (mgs_video.c): the projected geometry serves
  * the world channel only, not screen-aligned 2D nor framebuffer effects */
 static bool geom_screen_aligned, geom_fb_sampling;
@@ -428,22 +393,6 @@ static const float* packet_geom;
 static unsigned packet_geom_count;
 
 static bool in_scene;
-/* the last scene (fb or display) set a dependency the next one has not
- * waited for yet: every scene waits for the one before it (waiting with none
- * pending would stall the GPU until some later scene sets one) */
-static bool dependency_pending;
-/* "deps 0|1": scenes chained by FRAGMENT_SET_DEPENDENCY and VERTEX_WAIT_FOR_DEPENDENCY */
-static int debug_deps = 0;
-/* "breakevery N": ends the fb scene every N primitive batches, to test the
- * tile reload of the scenes that follow (0: off) */
-static int debug_break_every, debug_break_count;
-/* "fbwindow 0|1": each fb scene renders through a window of fb -- the colour
- * surface moved to the window's corner, a valid region of the window's size
- * -- instead of the whole 3x VRAM. GXM loads and stores every tile of a
- * scene's valid region, drawn into or not: 4608 tiles (38 MB of CDRAM
- * traffic) for the whole fb, 630 for MGS's 320x224 buffer. A draw outside
- * the current window ends the scene and the next one is opened around it. */
-static int fb_windows = 0;
 /* the widest colour surface whose tiles GXM reloads right (see InitGxm) */
 #define FB_SURFACE_MAX_W 2048
 static bool fb_split;           /* fb wider: scenes through two fixed windows */
@@ -452,36 +401,12 @@ static unsigned fb_right_x0;    /* fb x of the right window (0: none) */
 static unsigned stats_split_clipped; /* drawing areas wider than a window */
 static int win_fx0, win_fy0, win_fx1 = 1, win_fy1 = 1; /* fb pixels, x1 y1 excluded */
 static SceGxmColorSurface fb_window_surface;
-/* "abtest N" (measurement only, with "gputiming 2"): a GPU feature switched
- * on every other game frame, so that both halves draw almost the same
- * scenes; the per-scene GPU time is reported for each half (B = on).
- *   1 fb windows   2 textured programs without discard   3 flat colour
- *   instead of textures   4 primitives sampling fb (VIEW_FB) not drawn
- *   5 semi-transparent ones not drawn   6 nothing drawn (the tiles alone)
- *   10 texel footprints (opaque program for textures without transparency)
- *   11 corrected textures (with --texture-correction)
- *   12 fixed-function blending (PROG_TEX_BLEND*, see fixed_blend)
- *   14 trimming the fixed-function blends (see trim_fixed)
- *   15 their B+F, B-F and B+F/4 with the PS1's 5-bit sums (ps1_add)
- *   16 their computation in palettes for flat primitives (pblend)
- *   17 polygons sampling their own pixels read from the tile (fb_self) */
-static int ab_test, ab_phase;
-#define AB_ON(n) (ab_test == (n) && ab_phase)
+/* textures are corrected (the w programs draw the batches that need them) */
+static bool UseWPrograms(void) { return programs_w_ready && geom_textures; }
 
-/* textures are corrected (the w programs draw the batches that need them);
- * "abtest 11": every other frame */
-static bool UseWPrograms(void) {
-    return programs_w_ready && geom_textures && (geom_debug & 2) && (ab_test != 11 || ab_phase);
-}
-
-/* tight windows around each scene (measurement mode, off by default) */
-static bool TightWindows(void) { return ab_test == 1 ? ab_phase != 0 : fb_windows != 0; }
-/* scenes draw through windows: tight ones, or the two fixed halves of an
- * fb wider than GXM reloads right (see fb_split) */
-static bool WindowsOn(void) { return TightWindows() || fb_split; }
-
-/* the PS1 rectangle the next vertices draw into (x1 y1 excluded) */
-static float need_x0, need_y0, need_x1 = VRAM_W, need_y1 = VRAM_H;
+/* the PS1 columns the next vertices draw into (x1 excluded): with fb_split,
+ * the window they go through */
+static float need_x0, need_x1 = VRAM_W;
 /* the drawn extent of the fb scenes, for the stats report */
 static unsigned extent_scenes, extent_inside;
 static int extent_xmax = -1, extent_ymax = -1;
@@ -530,7 +455,6 @@ typedef struct {
 static PendingMove pending_moves[MAX_PENDING_MOVES];
 static int pending_move_count;
 static TileSet move_src, move_dst;
-static int defer_moves = 1; /* "defermove 0|1" */
 static void IssueUploads(void);
 static void FlushUploads(void);
 static void SyncWrite(int x, int y, int w, int h, bool mirror);
@@ -547,12 +471,10 @@ static int scene_y0 = 0, scene_y1 = VRAM_H - 1;
  * (equip/kogaku2.c) textures each polygon of Snake with the picture behind
  * it, and ending the scene for each one made 37 scenes a frame (25 fps). The
  * polygons of such a batch may then see each other or not, as the tiles
- * come; sprites (the water ripple) keep ending it for any overlap.
- * "fbpoly 0" ends it for any overlap as before. */
+ * come; sprites (the water ripple) keep ending it for any overlap. */
 static int16_t solid_x0[VRAM_H], solid_x1[VRAM_H];
 static int solid_y0 = 0, solid_y1 = VRAM_H - 1;
 static bool marking_fb_polygon; /* the primitive being marked is such a polygon */
-static int fb_polygon_feedback = 1;
 /* what the current fb scene's primitives sampled straight from fb (VIEW_FB),
  * per VRAM row (x extent, inclusive). GXM renders a scene tile by tile, in no
  * set order and on four cores: the tile of a later primitive of the same
@@ -562,14 +484,12 @@ static int fb_polygon_feedback = 1;
  * copy it to the row's place with a polygon sampling it, clear the strip and
  * compose the next row (menu/datasave.c): within one scene, a row showed
  * parts of the next one, or of the "PRESS ..." line drawn over the strip
- * last. Such a draw now ends the scene first. "warbreak 0|1|2": off; on for
- * every draw except those sampling fb themselves (the water ripple's sprites,
- * the stealth camouflage's polygons, which sample just around what they draw:
- * they keep their earlier behaviour); on for every draw. */
+ * last. Such a draw now ends the scene first, unless it samples fb itself
+ * (the water ripple's sprites, the stealth camouflage's polygons, which
+ * sample just around what they draw). */
 static int16_t fbread_x0[VRAM_H], fbread_x1[VRAM_H];
 static int fbread_y0 = 0, fbread_y1 = VRAM_H - 1;
-static int war_mode = 1;
-/* "warnear 0|1" (on): the reads of a polygon that samples fb only within its
+/* The reads of a polygon that samples fb only within its
  * own footprint (4 texels of margin) are not recorded. Its fragments read the
  * texels of their own tile, which the GPU stores only once the tile's draws
  * are done in order; a later draw can reach them only across a tile's edge,
@@ -581,8 +501,7 @@ static int war_mode = 1;
  * fps without (2026-12-13). In 4:3 it samples up to 40 texels towards the
  * centre and is recorded as before, like the memory card menus' rows (copied
  * from a strip elsewhere) and the sprites of the intro's underwater ripple. */
-static int war_near = 1;
-/* "fbself 0|1" (on): a polygon of a 15-bit page that samples, at each vertex,
+/* A polygon of a 15-bit page that samples, at each vertex,
  * within 2.5 texels of where the PS1 draws the vertex (see OwnPixelsAt)
  * takes the pixels it covers as its texels, read from the tile being drawn
  * (PROG_TEX_FBSELF, see EmitOwnPixels), instead of sampling fb in memory. In
@@ -592,11 +511,7 @@ static int war_near = 1;
  * stored with the camouflage drawn: lines along the tiles' edges. The tile
  * holds every earlier draw of the scene; the program tints each pixel once
  * (see tex_fbself_f_cg), as when every polygon sampled the frame drawn
- * before the camouflage. "abtest 17": every other frame. */
-static int fb_self = 1;
-/* "outside 0|1" (on): polygons wholly outside the drawing area are dropped
- * before their texels are prepared (see EmitTriangles) */
-static int skip_outside = 1;
+ * before the camouflage. */
 /* the fb rectangle sampled by the primitive being drawn: recorded by
  * MarkDrawn, once the primitive's scene has begun */
 static bool fbread_pending;
@@ -614,7 +529,7 @@ static struct {
     unsigned fb_reads_near; /* fb reads of polygons within their footprint, not recorded */
     unsigned fb_self; /* polygons drawn with their own pixels as texels (fb_self) */
     unsigned fb_self_missed; /* other polygons of a 15-bit page sampling the drawing area */
-    unsigned outside; /* polygons wholly outside the drawing area (skip_outside) */
+    unsigned outside; /* polygons wholly outside the drawing area (EmitTriangles) */
     /* CPU writes staged (and their pixels), transfers into vram16 issued for
      * them, scenes ended for a draw sampling staged words */
     unsigned staged, staged_px, uploads, upload_breaks;
@@ -628,9 +543,7 @@ static struct {
 
 /* "trace N" debug command: logs the GPU commands of the next N frames */
 static int trace_frames;
-/* "tracefb N": the same for the frames after the first one with more than N
- * fb reads (screen effects) */
-static int tracefb_threshold;
+/* fb reads of the frame (see trim_mask_safe) */
 static unsigned frame_fb_reads;
 /* A texel with the STP bit sets the pixel's mask bit (the fb alpha) even when
  * it adds nothing to the colour, which only a mask test or a read of what
@@ -639,49 +552,14 @@ static unsigned frame_fb_reads;
  * texels resolved from fb: frame_mask_uses; fb sampled: frame_fb_reads). */
 static unsigned frame_mask_uses;
 static bool trim_mask_safe = true;
-/* "autotrace 1": the trace of the last three presented intervals is kept in
- * memory and written to ux0:data/mgs/autotrace.txt the first time the
- * displayed buffer shows the left-edge band (debugging the 3x widescreen) */
-static int autotrace;
-#define TRACE_RING 3
-#define TRACE_BUF (192u * 1024u)
-static char trace_buf[TRACE_RING][TRACE_BUF];
-static size_t trace_len[TRACE_RING];
-static int trace_cur;
-
-static bool Tracing(void) { return trace_frames > 0 || (autotrace && autotrace != 4); }
+static bool Tracing(void) { return trace_frames > 0; }
 
 static void TraceLine(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    if (autotrace) {
-        size_t room = TRACE_BUF - trace_len[trace_cur];
-        if (room > 1) {
-            int n = vsnprintf(trace_buf[trace_cur] + trace_len[trace_cur], room, fmt, ap);
-            if (n > 0) {
-                trace_len[trace_cur] += (size_t)n < room ? (size_t)n : room - 1;
-            }
-        }
-    } else {
-        vprintf(fmt, ap);
-    }
+    vprintf(fmt, ap);
     va_end(ap);
 }
-/* debug switches ("gpumove 0", "fbread 0"): the GPU paths can be turned off */
-static int gpu_moves_on = 1, fb_reads_on = 1;
-/* "native N": fast-path primitives use the __nativecolor programs (shaded in
- * submission order) even when opaque -- bit 0 untextured, bit 1 textured,
- * bit 2 full-width bands */
-static int debug_native;
-/* "autotrace 4": frames checked, and those whose bottom or top letterbox band
- * shows picture */
-static unsigned leak_frames, leak_bottom, leak_top, leak_banded;
-/* full-width bands drawn since the last present over the bottom or top
- * letterbox rows */
-static bool band_bottom_drawn, band_top_drawn;
-/* "xfersync 1": a scene that follows GPU transfers first waits on the CPU for
- * everything queued (sceGxmFinish and sceGxmTransferFinish) */
-static int debug_xfersync;
 /* Geometry is kept a quarter internal pixel inside its clip rectangle (or
  * its transfer rectangle). Pixel centres sit half a pixel inside, so no
  * pixel is lost; but a bounding box that ends exactly on a 32-pixel tile
@@ -1105,18 +983,15 @@ static bool InitGxm(void) {
     scale = requested_scale;
     fb_w = VRAM_W * scale;
     fb_h = VRAM_H * scale;
-    fb_stride = 1;
-    while (fb_stride < fb_w) {
-        fb_stride <<= 1;
-    }
-    if (vita_gxm_fb_tight) {
-        fb_stride = (fb_w + 31u) & ~31u;
-    }
+    /* rows at their own width (3072 at 3x): a power-of-two pitch (4096) cost
+     * about 2 fps at 3x (2026-12-11, demo: 52.9 against 50.9) */
+    fb_stride = (fb_w + 31u) & ~31u;
     fb_data = GpuAlloc(&fb_block, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, fb_stride * fb_h * 4,
                        SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE);
     /* GXM reloads a colour surface's tiles at each scene start by sampling
      * its backgroundTex, built by sceGxmColorSurfaceInit. Measured on the
-     * console (loadtest, 2026-12-10): with a surface wider than 2048 pixels
+     * console (2026-12-10: red written by the CPU, a scene drawing one pixel
+     * among it, the tile read back): with a surface wider than 2048 pixels
      * the reload brings back zeros -- 3072 wide at 3x: every scene after the
      * first one of a frame lost what was drawn in the tiles it touched
      * (black bands across the Codec, its panel lost under the glow composite,
@@ -1165,9 +1040,11 @@ static bool InitGxm(void) {
     sceGxmTextureSetMagFilter(&fb_texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
     sceGxmTextureSetMagFilter(&fb_point_texture, SCE_GXM_TEXTURE_FILTER_POINT);
 
+    /* the VRAM copy and the palettes in CDRAM, which the GPU reads faster than
+     * main memory: 2.4 ms of GPU less per frame at 3x (2026-12-11, demo, 15.6
+     * against 13.2 ms) */
     vram16 = GpuAlloc(&vram_block,
-                      vita_gxm_vram_cdram ? SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW
-                                          : SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                      SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                       VRAM_W * VRAM_H * 2,
                       SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE);
     if (!vram16) {
@@ -1181,8 +1058,7 @@ static bool InitGxm(void) {
     }
     for (int i = 0; i < 2; ++i) {
         if (!GpuAlloc(&stage_block[i],
-                      vita_gxm_vram_cdram ? SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW
-                                          : SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                      SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                       STAGE_REGION_BYTES, SCE_GXM_MEMORY_ATTRIB_READ)) {
             return false;
         }
@@ -1218,8 +1094,7 @@ static bool InitGxm(void) {
     }
     for (int i = 0; i < 2; ++i) {
         if (!GpuAlloc(&palette_block[i],
-                      vita_gxm_vram_cdram ? SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW
-                                          : SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                      SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                       PALETTE_REGION_BYTES, SCE_GXM_MEMORY_ATTRIB_READ)) {
             return false;
         }
@@ -1512,13 +1387,6 @@ static void FlushBatch(void) {
     if (!batch_count) {
         return;
     }
-    if (ab_phase && (ab_test == 6 || (ab_test == 4 && s->view == VIEW_FB) ||
-                     (ab_test == 5 && s->blend != BLEND_NONE))) {
-        batch_start += batch_count;
-        vertex_cursor = (uint8_t*)batch_start;
-        batch_count = 0;
-        return;
-    }
     if (bound_prog != prog) {
         static SceGxmVertexProgram** const vertex[2][2] = {{&fast_vp, &psx_vp},
                                                             {&fast_vp_w, &psx_vp_w}};
@@ -1549,7 +1417,7 @@ static void FlushBatch(void) {
         params[0] = s->set_mask ? 1.0f : 0.0f;
         params[1] = s->check_mask ? 1.0f : 0.0f;
         params[2] = (float)scale;
-        params[3] = (float)vita_gxm_debug_mode;
+        params[3] = 0.0f; /* unused */
         sceGxmReserveFragmentDefaultUniformBuffer(context, &uniforms);
         sceGxmSetUniformDataF(uniforms, p->u_params, 0, 4, params);
         sceGxmSetUniformDataF(uniforms, p->u_clip, 0, 4, clip_uniform);
@@ -1606,46 +1474,9 @@ static void SetFixedState(void) {
     sceGxmSetBackDepthWriteEnable(context, SCE_GXM_DEPTH_WRITE_DISABLED);
 }
 
-/* coloured samples in the bottom letterbox rows (186..222) of the PS1 buffer
- * at native x bx, read from memory (the GPU must be idle); map = row 190 */
-static int ProbeBand(int bx, char* map) {
-    const uint32_t* fb = fb_data;
-    int colored = 0, n = 0;
-    for (int row = 186; row <= 222; row += 4) {
-        const uint32_t* line = fb + (size_t)row * scale * fb_stride + (size_t)bx * scale;
-        for (int i = 0; i < 320 * (int)scale; i += 4) {
-            uint32_t c = line[i];
-            int r = (int)(c & 255), g = (int)((c >> 8) & 255), b = (int)((c >> 16) & 255);
-            int mx = SDL_max(r, SDL_max(g, b)), mn = SDL_min(r, SDL_min(g, b));
-            bool col = mx > 24 && mx - mn > 24;
-            colored += col;
-            if (row == 190 && map && n < 250) {
-                map[n++] = mx <= 24 ? '.' : col ? 'C' : 'w';
-            }
-        }
-    }
-    if (map) {
-        map[n] = 0;
-    }
-    return colored;
-}
-
-static int DrawBufferX(void) { return area_start.x >= 320 ? 320 : 0; }
-
-static void SyncProbe(void) {
-    sceGxmFinish(context);
-    sceGxmTransferFinish();
-    if (probe_n < PROBE_MAX) {
-        probe_count[probe_n] = ProbeBand(DrawBufferX(), probe_map[probe_n]);
-        probe_n++;
-    }
-}
-
-static void NeedRect(float x0, float y0, float x1, float y1) {
+static void NeedColumns(float x0, float x1) {
     need_x0 = x0;
-    need_y0 = y0;
     need_x1 = x1;
-    need_y1 = y1;
 }
 
 /* fb_split: the fixed window (its fb x) the needed rectangle draws through:
@@ -1662,51 +1493,26 @@ static int SplitWindowX0(void) {
     return 0;
 }
 
-static bool NeedInWindow(void) {
-    if (fb_split && !TightWindows()) {
-        return SplitWindowX0() == win_fx0;
-    }
-    return need_x0 * scale >= win_fx0 && need_y0 * scale >= win_fy0 &&
-           need_x1 * scale <= win_fx1 && need_y1 * scale <= win_fy1;
-}
-
 /* the window around the needed rectangle: its corner on a 32-pixel PS1 grid
  * (whole tiles at any scale, and the slow shader's dither phase, which comes
  * from the window-relative __pixel_x, unchanged), its size in whole tiles */
 static void ChooseWindow(void) {
-    int x0, y0;
-    if (fb_split && !TightWindows()) {
-        win_fx0 = SplitWindowX0();
-        win_fx1 = win_fx0 ? (int)fb_w : (int)fb_surface_w;
-        win_fy0 = 0;
-        win_fy1 = (int)fb_h;
-        if (need_x1 * scale > (float)win_fx1 + 0.5f) {
-            if (!stats_split_clipped) {
-                printf("[gpu] drawing area %.0f-%.0f wider than a fb window: clipped\n", need_x0,
-                       need_x1);
-            }
-            stats_split_clipped++;
-        }
-        return;
-    }
-    if (!WindowsOn()) {
+    if (!fb_split) {
         win_fx0 = win_fy0 = 0;
         win_fx1 = (int)fb_w;
         win_fy1 = (int)fb_h;
         return;
     }
-    x0 = CLAMP((int)floorf(need_x0), 0, VRAM_W - 1) & ~31;
-    y0 = CLAMP((int)floorf(need_y0), 0, VRAM_H - 1) & ~31;
-    win_fx0 = x0 * (int)scale;
-    win_fy0 = y0 * (int)scale;
-    win_fx1 = SDL_min((((int)ceilf(need_x1 * scale)) + 31) & ~31, (int)fb_w);
-    win_fy1 = SDL_min((((int)ceilf(need_y1 * scale)) + 31) & ~31, (int)fb_h);
-    win_fx1 = SDL_min(win_fx1, win_fx0 + (int)fb_surface_w); /* the surface's width */
-    if (win_fx1 <= win_fx0) {
-        win_fx1 = SDL_min(win_fx0 + 32, (int)fb_w);
-    }
-    if (win_fy1 <= win_fy0) {
-        win_fy1 = SDL_min(win_fy0 + 32, (int)fb_h);
+    win_fx0 = SplitWindowX0();
+    win_fx1 = win_fx0 ? (int)fb_w : (int)fb_surface_w;
+    win_fy0 = 0;
+    win_fy1 = (int)fb_h;
+    if (need_x1 * scale > (float)win_fx1 + 0.5f) {
+        if (!stats_split_clipped) {
+            printf("[gpu] drawing area %.0f-%.0f wider than a fb window: clipped\n", need_x0,
+                   need_x1);
+        }
+        stats_split_clipped++;
     }
 }
 
@@ -1714,30 +1520,21 @@ static void BeginFbScene(void) {
     if (in_scene) {
         return;
     }
-    if (debug_syncprobe && fb_scenes_this_frame > 0) {
-        SyncProbe();
-    }
     fb_scenes_this_frame++;
     {
-        /* Consecutive scenes on fb must not overlap: on the four cores, the
-         * next scene could load a tile (the surface's previous contents)
-         * before the previous scene stored it, then store the stale tile
-         * back -- 32-pixel bands of old picture at the buffer edges. Each
-         * scene therefore waits for the one before it. */
-        if (transfer_pending && debug_xfersync) {
-            sceGxmFinish(context);
-            sceGxmTransferFinish();
-        }
-        unsigned flags = (debug_deps ? SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY |
-                                           (dependency_pending ? SCE_GXM_SCENE_VERTEX_WAIT_FOR_DEPENDENCY : 0)
-                                     : 0) |
-                         (transfer_pending ? SCE_GXM_SCENE_FRAGMENT_TRANSFER_SYNC : 0);
+        /* Scenes are not chained by dependencies (FRAGMENT_SET_DEPENDENCY,
+         * VERTEX_WAIT_FOR_DEPENDENCY): measured unneeded (2026-12-10). The
+         * stale tiles once seen at the start of a scene came from a colour
+         * surface wider than GXM reloads right (fb_split) and from bounding
+         * boxes ending on a tile's edge (TILE_MARGIN). A scene that follows
+         * GPU transfers waits for them. */
+        unsigned flags = transfer_pending ? SCE_GXM_SCENE_FRAGMENT_TRANSFER_SYNC : 0;
         SceGxmValidRegion region;
         const SceGxmValidRegion* valid = NULL;
         const SceGxmColorSurface* surface = &fb_surface;
         int err;
         ChooseWindow();
-        if (WindowsOn()) {
+        if (fb_split) {
             region.xMax = (uint32_t)(win_fx1 - win_fx0 - 1);
             region.yMax = (uint32_t)(win_fy1 - win_fy0 - 1);
             fb_window_surface = fb_surface;
@@ -1753,13 +1550,12 @@ static void BeginFbScene(void) {
             reported = true;
         }
         if (Tracing()) {
-            TraceLine("[trace] scene begin%s%s window %d,%d-%d,%d\n", dependency_pending ? " wait" : "",
-                      transfer_pending ? " xfer" : "", win_fx0, win_fy0, win_fx1, win_fy1);
+            TraceLine("[trace] scene begin%s window %d,%d-%d,%d\n", transfer_pending ? " xfer" : "",
+                      win_fx0, win_fy0, win_fx1, win_fy1);
         }
         transfer_pending = false; /* later scenes run after this one */
     }
     in_scene = true;
-    dependency_pending = true;
     SceneReset();
     stats.scenes++;
     /* positions are fb pixels: the window's corner becomes the origin */
@@ -1788,13 +1584,13 @@ static void EndScene(void) {
         extent_xmax = SDL_max(extent_xmax, xmax);
         extent_ymax = SDL_max(extent_ymax, scene_y1);
     }
-    if (vita_gxm_gpu_timing == 2) {
+    if (gpu_timing == 2) {
         uint64_t t = Vita_ProfileNow();
         unsigned rank = fb_scenes_this_frame ? fb_scenes_this_frame - 1 : 0;
         sceGxmFinish(context);
         rank = rank > 2 ? 2 : rank;
-        gpu_scene_us[ab_test ? ab_phase : 0][rank] += Vita_ProfileNow() - t;
-        gpu_scene_n[ab_test ? ab_phase : 0][rank]++;
+        gpu_scene_us[rank] += Vita_ProfileNow() - t;
+        gpu_scene_n[rank]++;
     }
     if (Tracing()) {
         TraceLine("[trace] scene end\n");
@@ -1863,14 +1659,9 @@ static GxmVertex* Reserve(unsigned count) {
         batch_start = (GxmVertex*)vertex_cursor;
         batch_count = 0;
     }
-    if (in_scene && WindowsOn() && !NeedInWindow()) {
+    if (in_scene && fb_split && SplitWindowX0() != win_fx0) {
         EndScene(); /* draws the batch so far in the old window */
         stats.window_breaks++;
-    }
-    if (debug_break_every && in_scene && ++debug_break_count >= debug_break_every) {
-        debug_break_count = 0;
-        EndScene();
-        stats.breaks++;
     }
     BeginFbScene();
     GxmVertex* out = batch_start + batch_count;
@@ -2289,7 +2080,8 @@ static void DrawnRect(float fx0, float fy0, float fx1, float fy1, int* x0, int* 
 /* before a draw into the native rectangle x0..x1, y0..y1 (inclusive) of fb:
  * the scene ends if one of its primitives sampled those texels from fb (see
  * fbread_x0). samples_fb: the draw samples fb itself. Call before UseState,
- * like PrepareFastTexture. */
+ * like PrepareFastTexture. "warbreak 0|1|2": such a draw ends the scene
+ * never, unless it samples fb itself (the default), always. */
 static void BeforeFbWrite(int x0, int y0, int x1, int y1, bool samples_fb) {
     if (!in_scene || !war_mode || (samples_fb && war_mode == 1) || x1 < x0 || y1 < y0) {
         return;
@@ -2399,9 +2191,10 @@ static void MarkDrawn(float fx0, float fy0, float fx1, float fy1) {
     SceneMark(x0, y0, x1, y1);
     PresentationMark(x0, y0, x1, y1);
     if (fbread_pending) {
+        /* "warnear 0": recorded all the same */
         if (marking_fb_polygon && war_near && fbread_py0 >= y0 - 4 && fbread_py1 <= y1 + 4 &&
             fbread_px0 >= x0 - 4 && fbread_px1 <= x1 + 4) {
-            stats.fb_reads_near++; /* within its footprint: see war_near */
+            stats.fb_reads_near++; /* within its own footprint (see fbread_x0) */
         } else {
             FbReadMark(fbread_px0, fbread_py0, fbread_px1, fbread_py1);
         }
@@ -2448,31 +2241,27 @@ static TexMap MakeTexMap(bool textured, uint16_t tpage) {
 static DrawState FastState(bool textured, bool semi, uint16_t tpage, uint8_t view,
                            const void* palette) {
     DrawState s;
-    bool native;
-    if (AB_ON(3)) {
-        textured = false; /* flat colour */
-    }
-    native = semi || check_mask || (debug_native & (textured ? 2 : 1)) ||
-                  ((debug_native & 4) && frame_transform_bypass);
+    bool native = semi || check_mask;
     s.prog = textured ? (native ? PROG_TEX_NATIVE : PROG_TEX)
                       : (native ? PROG_FLAT_NATIVE : PROG_FLAT);
-    if (s.prog == PROG_TEX &&
-        (debug_nodiscard || AB_ON(2) ||
-         (opaque_palettes && (view == VIEW_P4 || view == VIEW_P8) && palette && last_palette_opaque))) {
-        s.prog = PROG_TEX_OPAQUE;
-    } else if (s.prog == PROG_TEX && view != VIEW_FB && fp_pending &&
-               (ab_test == 10 ? ab_phase != 0 : footprint_opaque != 0) &&
+    if (s.prog == PROG_TEX && opaque_palettes && (view == VIEW_P4 || view == VIEW_P8) &&
+        palette && last_palette_opaque) {
+        s.prog = PROG_TEX_OPAQUE; /* a CLUT without 0x0000: no texel is transparent */
+    } else if (s.prog == PROG_TEX && view != VIEW_FB && fp_pending && footprint_opaque &&
                FootprintOpaque(fp_tpage, fp_umin, fp_umax, fp_vmin, fp_vmax)) {
+        /* texel footprints: no transparent texel where the primitive samples.
+         * In play the GPU is the limit at 3x: on the dock seen from the water
+         * (650 primitives, 2026-12-11) the discards cost 7.8 of the scene's
+         * 16 ms, this saves 3.1 of them for 0.4 ms more on the render thread,
+         * which waits for the GPU anyway: 52 -> 56 fps */
         s.prog = PROG_TEX_OPAQUE;
         stats.footprint_opaque++;
-    } else if (s.prog == PROG_TEX_NATIVE && semi && !check_mask && !(debug_native & 2) &&
-               (view == VIEW_P4 || view == VIEW_P8) && palette && last_palette_all_stp &&
-               (ab_test == 12 ? ab_phase != 0 : fixed_blend != 0)) {
-        /* every texel blends: the GPU's own blending (see tex_blend_f_cg) */
+    } else if (s.prog == PROG_TEX_NATIVE && semi && !check_mask && fixed_blend &&
+               (view == VIEW_P4 || view == VIEW_P8) && palette && last_palette_all_stp) {
+        /* every texel blends: the GPU's own blending (see tex_blend_f_cg), and
+         * B+F, B-F and B+F/4 with the PS1's 5-bit sums (tex_qblend_f_cg) */
         int mode = (tpage >> 5) & 3;
-        s.prog = mode && (ab_test == 15 ? ab_phase != 0 : ps1_add != 0)
-                     ? PROG_TEX_QBLEND1 + mode - 1
-                     : PROG_TEX_BLEND0 + mode;
+        s.prog = mode ? PROG_TEX_QBLEND1 + mode - 1 : PROG_TEX_BLEND0;
         stats.fixed_blend++;
     }
     fp_pending = false;
@@ -2811,14 +2600,14 @@ static void CountSemi(const DrawState* s, bool textured, uint8_t view, float are
  * towards their edges (2026-12-13, the tank's shells at s05a with the camera
  * behind Snake: up to 690 such primitives over 570 thousand PS1 pixels in a
  * frame, 8 screens). A texel adds nothing when its palette entry is 0x0000;
- * with the PS1's 5-bit sums (ps1_add) a texel of B+F or B-F adds nothing when
- * every channel times the colour is under 128, of B+F/4 under 512. "trim
- * 0|1" (on): a primitive none of whose texels adds anything is not drawn;
+ * with the PS1's 5-bit sums a texel of B+F or B-F adds nothing when
+ * every channel times the colour is under 128, of B+F/4 under 512. A
+ * primitive none of whose texels adds anything is not drawn;
  * otherwise, when its w is constant (texel coordinates affine on the screen),
  * it is cut in texel space to the rectangle of the texels that add something,
  * half a texel of margin round it, which leaves every sample where it was.
  * That rectangle comes from a scan of the primitive's texel rectangle, kept:
- * where each 4-bit index occurs. "abtest 14": every other frame. */
+ * where each 4-bit index occurs. */
 #define TRIM_CACHE 256
 typedef struct {
     uint32_t page;   /* the page bits (base, depth) + 1, 0 when empty */
@@ -2827,7 +2616,6 @@ typedef struct {
     uint8_t box[16][4]; /* per index: umin, umax, vmin, vmax (umin > umax: absent) */
 } TrimRegion;
 static TrimRegion trim_cache[TRIM_CACHE];
-static int trim_fixed = 1;
 static unsigned trim_skipped, trim_cut, trim_scans, trim_off_frames;
 static double trim_skipped_px, trim_saved_px;
 
@@ -3057,7 +2845,7 @@ static void EmitOwnPixels(PrimVertex* v, int count, bool raw, bool semi, uint16_
     }
     stats.fb_self++;
     /* its writes count as those of the polygons sampling fb (see solid_x0) */
-    marking_fb_polygon = fb_polygon_feedback;
+    marking_fb_polygon = fb_polygon_feedback != 0;
     BeforeDraw(fx0, fy0, fx1, fy1, true);
     UseState(&s);
     EmitFastTriangle(&c[0], &c[1], &c[2], &none);
@@ -3090,18 +2878,16 @@ static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, boo
     if (maxx - minx >= 1024 || maxy - miny >= 512) {
         return;
     }
-    if (skip_outside) {
-        /* wholly outside the drawing area (EmitFastTriangle's test): it draws
-         * nothing, so it reads nothing either. The stealth camouflage's
-         * polygons below the screen, their texels clamped to its last row,
-         * made the scene end for reads of what was drawn there. */
-        float cx0, cy0, cx1, cy1;
-        ClipBounds(&cx0, &cy0, &cx1, &cy1);
-        if (fx1 + offset <= cx0 || fx0 + offset >= cx1 || fy1 + offset <= cy0 ||
-            fy0 + offset >= cy1) {
-            stats.outside++;
-            return;
-        }
+    /* wholly outside the drawing area (EmitFastTriangle's test): it draws
+     * nothing, so it reads nothing either. The stealth camouflage's polygons
+     * below the screen, their texels clamped to its last row, made the scene
+     * end for reads of what was drawn there. */
+    float cx0, cy0, cx1, cy1;
+    ClipBounds(&cx0, &cy0, &cx1, &cy1);
+    if (fx1 + offset <= cx0 || fx0 + offset >= cx1 || fy1 + offset <= cy0 ||
+        fy0 + offset >= cy1) {
+        stats.outside++;
+        return;
     }
     if (!gouraud) {
         for (int i = 1; i < count; ++i) {
@@ -3149,7 +2935,7 @@ static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, boo
         MarkDrawn(fx0, fy0, fx1, fy1);
         return;
     }
-    if (textured && programs[PROG_TEX_FBSELF].fp && (ab_test == 17 ? ab_phase != 0 : fb_self != 0)) {
+    if (textured && programs[PROG_TEX_FBSELF].fp && fb_self) {
         if (SamplesOwnPixels(v, count, tpage)) {
             EmitOwnPixels(v, count, raw, semi, tpage, fx0, fy0, fx1, fy1, offset);
             return;
@@ -3183,8 +2969,7 @@ static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, boo
             c[i].w = view == VIEW_FB ? 1.0f : v[i].w;
             s.persp |= c[i].w != 1.0f;
         }
-        if (semi && view == VIEW_P4 && IS_TEX_BLEND(s.prog) && trim_mask_safe &&
-            (ab_test == 14 ? ab_phase != 0 : trim_fixed != 0)) {
+        if (semi && view == VIEW_P4 && IS_TEX_BLEND(s.prog) && trim_fixed && trim_mask_safe) {
             trim = TrimFixedBlend(&s, tpage, clut, umin, umax, vmin, vmax, c, count, box);
             if (trim == 1) {
                 trim_skipped++;
@@ -3193,8 +2978,7 @@ static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, boo
                 return;
             }
         }
-        if (semi && view == VIEW_P4 && IS_TEX_BLEND(s.prog) &&
-            (ab_test == 16 ? ab_phase != 0 : pblend != 0)) {
+        if (semi && view == VIEW_P4 && IS_TEX_BLEND(s.prog) && pblend) {
             bool flat = true;
             for (int i = 1; i < count; ++i) {
                 flat &= c[i].r == c[0].r && c[i].g == c[0].g && c[i].b == c[0].b;
@@ -3379,7 +3163,7 @@ static const float* PolygonGeometry(const u_long* words, int count, int stride) 
  * texture coordinates. raw_x and raw_y keep the packet's, for the PS1 GPU's
  * size limit. */
 static void ApplyGeometry(PrimVertex* v, int count, const float* g, bool textured) {
-    if (geom_precision && (geom_debug & 1)) {
+    if (geom_precision) {
         float grid = GridScale();
         bool transform = !frame_transform_bypass && frame_scale_x != 1.0f;
         for (int i = 0; i < count; ++i) {
@@ -3428,7 +3212,7 @@ static int DrawPrimitive(u_long* words, int max_len) {
             return max_len;
         }
         stats.polygons++;
-        if ((geom_precision && (geom_debug & 1)) || (textured && UseWPrograms())) {
+        if (geom_precision || (textured && UseWPrograms())) {
             geometry = PolygonGeometry(words, count, 1 + textured + gouraud);
         }
         for (int i = 0; i < count; ++i) {
@@ -3530,8 +3314,7 @@ static int DrawPrimitive(u_long* words, int max_len) {
             if (semi) {
                 CountSemi(&s, textured, view, width * (float)h);
             }
-            if (semi && view == VIEW_P4 && IS_TEX_BLEND(s.prog) &&
-                (ab_test == 16 ? ab_phase != 0 : pblend != 0)) {
+            if (semi && view == VIEW_P4 && IS_TEX_BLEND(s.prog) && pblend) {
                 int mode = BLEND_MODE_OF(s.prog);
                 s.palette = GetBlendPalette(clut, raw ? 128 : origin.r, raw ? 128 : origin.g,
                                             raw ? 128 : origin.b, mode, s.prog >= PROG_TEX_QBLEND1);
@@ -3563,27 +3346,8 @@ static int DrawPrimitive(u_long* words, int max_len) {
     return 1;
 }
 
-static int PushPrim(u_long* packets, int max_len);
-
-/* "profprims 0|1": time every primitive (the profiler's "prims" slot). Off
- * by default: two clock reads per primitive at 0.7 us each (startup line
- * "[vita] profiler clock read") cost the render thread about 0.6 ms per frame,
- * on the path that delays the GPU's start */
-static int prof_prims = 0;
 
 int Draw_PushPrim(u_long* packets, int max_len) {
-    uint64_t t0;
-    int consumed;
-    if (!prof_prims) {
-        return PushPrim(packets, max_len);
-    }
-    t0 = Vita_ProfileNow();
-    consumed = PushPrim(packets, max_len);
-    Vita_ProfileAdd(VPROF_PRIMS, Vita_ProfileNow() - t0);
-    return consumed;
-}
-
-static int PushPrim(u_long* packets, int max_len) {
     int consumed;
     bool band;
     if (max_len <= 0) {
@@ -3615,32 +3379,6 @@ static int PushPrim(u_long* packets, int max_len) {
     }
     band = IsFullWidthBand(packets, max_len);
     if (band) {
-        /* letterbox bands (at most 64 rows: not a full-screen fill), as
-         * tiles or as flat or shaded quads (fades) */
-        unsigned code = (unsigned)(packets[0] >> 24);
-        int y0 = 0, y1 = -1;
-        if ((code & 0xFC) == 0x60 && max_len >= 3) {
-            y0 = Sign11((int)(packets[1] >> 16)) + draw_offset.y;
-            y1 = y0 + (int)(packets[2] >> 16);
-        } else if ((code & 0xE8) == 0x28 && max_len >= ((code & 0x10) ? 8 : 5)) {
-            int step = (code & 0x10) ? 2 : 1;
-            for (int k = 0; k < 4; ++k) {
-                int y = Sign11((int)(packets[1 + k * step] >> 16)) + draw_offset.y;
-                if (k == 0 || y < y0) {
-                    y0 = y;
-                }
-                if (k == 0 || y > y1) {
-                    y1 = y;
-                }
-            }
-        }
-        if (y1 - y0 > 0 && y1 - y0 <= 64) {
-            band_bottom_drawn |= y0 <= 186 && y1 >= 223;
-            probe_band |= y0 <= 186 && y1 >= 223;
-            band_top_drawn |= y0 <= 2 && y1 >= 22;
-        }
-    }
-    if (band) {
         FlushBatch();
         frame_transform_bypass = true;
         clip_dirty = true;
@@ -3648,12 +3386,12 @@ static int PushPrim(u_long* packets, int max_len) {
             TraceLine("[trace] full-width band\n");
         }
     }
-    if (WindowsOn()) {
+    if (fb_split) {
         /* primitives stay inside the drawing area (GP0 02 fills, which do
          * not, come through Draw_ClearImage and set their own rectangle) */
         float x0, y0, x1, y1;
         ClipBounds(&x0, &y0, &x1, &y1);
-        NeedRect(x0, y0, x1, y1);
+        NeedColumns(x0, x1);
     }
     consumed = DrawPrimitive(packets, max_len);
     if (band) {
@@ -3700,7 +3438,7 @@ static void CopyToFb(int x, int y, int w, int h) {
     }
     BeforeFbWrite(x, y, x + w - 1, y + h - 1, false);
     UseState(&s);
-    NeedRect((float)x, (float)y, (float)(x + w), (float)(y + h));
+    NeedColumns((float)x, (float)(x + w));
     EmitFastRect((float)x, (float)y, (float)(x + w), (float)(y + h), (float)x, (float)y,
                  (float)(x + w), (float)(y + h), 0, 0, 0, &copy_map, false);
     TilesMark(reads_now, x, y, x + w - 1, y + h - 1);
@@ -3720,7 +3458,7 @@ static void CopyToFbStaged(int x, int y, int w, int h, const SceGxmTexture* tex,
     }
     BeforeFbWrite(x, y, x + w - 1, y + h - 1, false);
     UseState(&s);
-    NeedRect((float)x, (float)y, (float)(x + w), (float)(y + h));
+    NeedColumns((float)x, (float)(x + w));
     EmitFastRect((float)x, (float)y, (float)(x + w), (float)(y + h), (float)x, (float)y,
                  (float)(x + w), (float)(y + h), 0, 0, 0, map, false);
     SceneMark(x, y, x + w - 1, y + h - 1);
@@ -4148,7 +3886,7 @@ static void XferClearImage(PS1_RECT* rect, u_char r, u_char g, u_char b) {
         int parts[2][2] = {{x, cut ? cut : x + w}, {cut, x + w}};
         for (int i = 0; i < (cut ? 2 : 1); ++i) {
             float px0 = (float)parts[i][0], px1 = (float)parts[i][1];
-            NeedRect(px0, (float)y, px1, (float)(y + h));
+            NeedColumns(px0, px1);
             EmitFastRect(px0, (float)y, px1, (float)(y + h), 0, 0, 0, 0,
                          (uint8_t)((r5 << 3) | (r5 >> 2)), (uint8_t)((g5 << 3) | (g5 >> 2)),
                          (uint8_t)((b5 << 3) | (b5 >> 2)), &flat, false);
@@ -4325,156 +4063,6 @@ static void BeginNextFrame(void) {
     batch_count = 0;
 }
 
-/* autotrace: is the displayed buffer's left edge (first 4 internal pixels)
- * coloured on a row whose inner part is black? Then the band is there. */
-/* autotrace 2 and 4: a letterbox band showing picture. Rows y0..y1 of the
- * displayed buffer whose first internal pixel is black (a band is there) but
- * that hold coloured pixels further along (text is grey or white); returns
- * the count of the worst row, sampled every 2 internal pixels */
-static int BandLeak(int y0, int y1, int* worst_row) {
-    const uint32_t* fb = fb_data;
-    int worst = 0;
-    *worst_row = -1;
-    for (int row = y0; row <= y1; row += 2) {
-        const uint32_t* line =
-            fb + (size_t)row * scale * fb_stride + (size_t)display_area.x * scale;
-        int colored = 0;
-        for (int i = 0; i < 320 * (int)scale; i += 2) {
-            uint32_t c = line[i];
-            int r = (int)(c & 255), g = (int)((c >> 8) & 255), b = (int)((c >> 16) & 255);
-            int mx = SDL_max(r, SDL_max(g, b)), mn = SDL_min(r, SDL_min(g, b));
-            if (mx > 24 && mx - mn > 24) {
-                colored++;
-            }
-        }
-        if (colored > worst) {
-            worst = colored;
-            *worst_row = row;
-        }
-    }
-    return worst;
-}
-
-/* a native row of the displayed buffer, one character per 4 internal pixels:
- * '.' black, 'w' grey or white, 'C' coloured (8 characters = a 32-pixel tile) */
-static void RowMap(FILE* out, int row) {
-    const uint32_t* fb = fb_data;
-    const uint32_t* line = fb + (size_t)row * scale * fb_stride + (size_t)display_area.x * scale;
-    char map[1024];
-    int n = 0;
-    for (int i = 0; i < 320 * (int)scale && n < (int)sizeof(map) - 1; i += 4) {
-        uint32_t c = line[i];
-        int r = (int)(c & 255), g = (int)((c >> 8) & 255), b = (int)((c >> 16) & 255);
-        int mx = SDL_max(r, SDL_max(g, b)), mn = SDL_min(r, SDL_min(g, b));
-        map[n++] = mx <= 24 ? '.' : mx - mn > 24 ? 'C' : 'w';
-    }
-    map[n] = 0;
-    fprintf(out, "row %3d: %s\n", row, map);
-}
-
-/* a native rectangle of fb, every internal pixel, as a binary PPM */
-static void DumpFbPpm(const char* path, int x, int y, int w, int h) {
-    FILE* out = fopen(path, "wb");
-    static uint8_t line[3 * VRAM_W * 4];
-    const uint32_t* fb = fb_data;
-    int iw = w * (int)scale, ih = h * (int)scale;
-    if (!out) {
-        return;
-    }
-    fprintf(out, "P6\n%d %d\n255\n", iw, ih);
-    for (int r = 0; r < ih; ++r) {
-        const uint32_t* row = fb + (size_t)(y * (int)scale + r) * fb_stride + (size_t)x * scale;
-        for (int i = 0; i < iw; ++i) {
-            line[i * 3] = (uint8_t)(row[i] & 255);
-            line[i * 3 + 1] = (uint8_t)((row[i] >> 8) & 255);
-            line[i * 3 + 2] = (uint8_t)((row[i] >> 16) & 255);
-        }
-        fwrite(line, 3, (size_t)iw, out);
-    }
-    fclose(out);
-}
-
-static void AutotraceCheck(void) {
-    const uint32_t* fb = fb_data;
-    FinishGpu();
-    if (autotrace >= 2) {
-        int brow, trow;
-        int bottom = band_bottom_drawn ? BandLeak(186, 222, &brow) : 0;
-        int top = band_top_drawn ? BandLeak(2, 21, &trow) : 0;
-        if (!band_bottom_drawn) {
-            brow = -1;
-        }
-        if (!band_top_drawn) {
-            trow = -1;
-        }
-        leak_banded += band_bottom_drawn || band_top_drawn;
-        band_bottom_drawn = band_top_drawn = false;
-        leak_frames++;
-        leak_bottom += bottom > 24;
-        leak_top += top > 24;
-        if (autotrace == 4) {
-            if (leak_frames % 60 == 0) {
-                printf("[leak] %u frames (%u with bands): bottom band %u, top band %u "
-                       "(native %d)\n",
-                       leak_frames, leak_banded, leak_bottom, leak_top, debug_native);
-            }
-            return;
-        }
-        if (bottom > 24 || top > 24) {
-            FILE* out = fopen("ux0:data/mgs/autotrace.txt", "w");
-            int row = bottom >= top ? brow : trow;
-            printf("[autotrace] band leak: display %d, bottom %d (row %d), top %d (row %d)\n",
-                   display_area.x, bottom, brow, top, trow);
-            if (out) {
-                fprintf(out, "band leak: display %d, bottom %d (row %d), top %d (row %d)\n",
-                        display_area.x, bottom, brow, top, trow);
-                for (int r = row - 8; r <= row + 8; r += 2) {
-                    if (r >= 0 && r < 224) {
-                        RowMap(out, r);
-                    }
-                }
-                for (int i = 1; i <= TRACE_RING; ++i) {
-                    int k = (trace_cur + i) % TRACE_RING;
-                    fprintf(out, "==== interval %d\n", i - TRACE_RING);
-                    fwrite(trace_buf[k], 1, trace_len[k], out);
-                }
-                fclose(out);
-            }
-            DumpFbPpm("ux0:data/mgs/leak-frame.ppm", display_area.x, 0, 320, 224);
-            DumpFbPpm("ux0:data/mgs/leak-tex.ppm", 0, 256, 128, 256);
-            printf("[autotrace] dumps written\n");
-            autotrace = 0;
-            return;
-        }
-        trace_cur = (trace_cur + 1) % TRACE_RING;
-        trace_len[trace_cur] = 0;
-        return;
-    }
-    for (int row = 190; row < 224; row += 6) {
-        size_t base = (size_t)row * scale * fb_stride + (size_t)display_area.x * scale;
-        uint32_t edge = fb[base + 2], inner = fb[base + 40 * scale];
-        if ((inner & 0xFFFFFF) == 0 && (edge & 0xFFFFFF) != 0) {
-            FILE* out = fopen("ux0:data/mgs/autotrace.txt", "w");
-            printf("[autotrace] band: display %d, row %d, edge %08X inner %08X\n",
-                   display_area.x, row, (unsigned)edge, (unsigned)inner);
-            if (out) {
-                fprintf(out, "band: display %d, row %d, edge %08X inner %08X\n",
-                        display_area.x, row, (unsigned)edge, (unsigned)inner);
-                for (int i = 1; i <= TRACE_RING; ++i) {
-                    int k = (trace_cur + i) % TRACE_RING;
-                    fprintf(out, "==== interval %d\n", i - TRACE_RING);
-                    fwrite(trace_buf[k], 1, trace_len[k], out);
-                }
-                fclose(out);
-            }
-            autotrace = 0;
-            return;
-        }
-    }
-    trace_cur = (trace_cur + 1) % TRACE_RING;
-    trace_len[trace_cur] = 0;
-}
-
 static void PlatformBackend_Present(void);
 
 static void PresentOnGpuThread(void* arg) {
@@ -4499,70 +4087,23 @@ static void PlatformBackend_Present(void) {
     EndScene();
     FlushMoves();
     present_end_us += Vita_ProfileNow() - t0;
-    if (vita_gxm_gpu_timing) {
+    if (gpu_timing) {
         sceGxmFinish(context);
         gpu_fb_us += Vita_ProfileNow() - t0;
     }
     vertex_cursor = (uint8_t*)(batch_start + batch_count);
-    if (debug_syncprobe) {
-        char post_map[256];
-        int post;
-        sceGxmFinish(context);
-        sceGxmTransferFinish();
-        post = ProbeBand(DrawBufferX(), post_map);
-        probe_frames++;
-        if (probe_band && post > 40) {
-            probe_leaks++;
-            if (probe_leaks <= 12) {
-                printf("[syncprobe] frame %u, buffer %d, %u fb scenes: band leak after the frame %d,"
-                       " at the starts of scenes 2..:", probe_frames, DrawBufferX(),
-                       fb_scenes_this_frame, post);
-                for (int i = 0; i < probe_n; ++i) {
-                    printf(" %d", probe_count[i]);
-                }
-                printf("\n[syncprobe] end   %s\n", post_map);
-                for (int i = 0; i < probe_n; ++i) {
-                    printf("[syncprobe] s%d    %s\n", i + 2, probe_map[i]);
-                }
-            }
-        }
-        if (probe_frames % 120 == 0) {
-            printf("[syncprobe] %u frames, %u with a band leak\n", probe_frames, probe_leaks);
-        }
-        probe_n = 0;
-        probe_band = false;
-    }
-    if (tracefb_threshold && frame_fb_reads > (unsigned)tracefb_threshold) {
-        printf("[gpu] tracefb: %u fb reads in a frame, tracing the next ones\n", frame_fb_reads);
-        trace_frames = 4;
-        tracefb_threshold = 0;
-    }
     trim_mask_safe = !frame_fb_reads && !frame_mask_uses;
     trim_off_frames += !trim_mask_safe;
     frame_mask_uses = 0;
     frame_fb_reads = 0;
-    if (ab_test && fb_scenes_this_frame) {
-        ab_phase ^= 1; /* the next game frame draws with the other setting */
-    }
     fb_scenes_this_frame = 0;
 
-    /* The display scene also sets a dependency, which the next fb scene waits
-     * for: otherwise the next frame's first scene could run while this
-     * frame's last one is still storing its tiles. The GPU bins primitives
-     * by bounding box, so geometry clipped exactly at the edge of the other
-     * PS1 buffer (x 320, a 32-pixel tile boundary at 3x) still makes it load
-     * and store that buffer's first tile column -- the stale copy written
-     * back showed as a 32-pixel band at the left of the picture. */
+    /* not chained to the fb scenes either (see BeginFbScene) */
     uint64_t tb = Vita_ProfileNow();
-    sceGxmBeginScene(context,
-                     (debug_deps ? SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY |
-                                       (dependency_pending ? SCE_GXM_SCENE_VERTEX_WAIT_FOR_DEPENDENCY : 0)
-                                 : 0) |
-                         (transfer_pending ? SCE_GXM_SCENE_FRAGMENT_TRANSFER_SYNC : 0),
+    sceGxmBeginScene(context, transfer_pending ? SCE_GXM_SCENE_FRAGMENT_TRANSFER_SYNC : 0,
                      display_target, NULL, NULL, display_sync[back_buffer],
                      &display_surface[back_buffer], NULL);
     present_begin_us += Vita_ProfileNow() - tb;
-    dependency_pending = true;
     transfer_pending = false;
     sceGxmSetViewport(context, SCREEN_W * 0.5f, SCREEN_W * 0.5f, SCREEN_H * 0.5f,
                       SCREEN_H * 0.5f, 0.5f, 0.5f);
@@ -4570,9 +4111,8 @@ static void PlatformBackend_Present(void) {
     sceGxmSetVertexProgram(context, present_vp);
     PresentationShow(display_area.x, display_area.y, SDL_min(display_size.x, VRAM_W),
                      display_size.y);
-    if (present_clear || !disp_on || debug_show_vram ||
-        GetCurrentGameAspectRatio(display_size.x, display_size.y) !=
-            (float)SCREEN_W / (float)SCREEN_H) {
+    /* the display scene clears first (the bands around the picture) */
+    {
         void* uniforms;
         static const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
         sceGxmSetFragmentProgram(context, clear_fp);
@@ -4617,7 +4157,7 @@ static void PlatformBackend_Present(void) {
         present_display_us += Vita_ProfileNow() - te;
     }
     frame_used[frame_parity] = true;
-    if (vita_gxm_gpu_timing) {
+    if (gpu_timing) {
         uint64_t t = Vita_ProfileNow();
         sceGxmFinish(context);
         gpu_display_us += Vita_ProfileNow() - t;
@@ -4632,9 +4172,6 @@ static void PlatformBackend_Present(void) {
         if (trace_frames > 0) {
             trace_frames--;
         }
-    }
-    if (autotrace) {
-        AutotraceCheck();
     }
     data.address = display_block[back_buffer].base;
     {
@@ -4999,30 +4536,35 @@ void Vita_RenderDebugProbe(const char* tag) {
     }
 }
 
-/* debug commands (ux0:data/mgs/cmd.txt, polled by vita_profile.c, one per
- * line):
+/* debug commands (ux0:data/mgs/cmd.txt, read with --vita-profile by
+ * vita_profile.c, one per line):
  *   vram         toggles the view of the whole emulated VRAM
  *   trace N      logs the GPU commands of the next N frames (default 1)
- *   autotrace 1  keeps the last three frames' commands in memory and writes
- *                them to ux0:data/mgs/autotrace.txt when the displayed
- *                buffer's left edge shows a band (edit AutotraceCheck)
- *   probe X Y N  internal-resolution pixels of native row Y, from column X
- *   dprobe Y     the last displayed screen buffer, row Y, first 48 columns
- *   gpumove 0|1, fbread 0|1   the GPU paths (VRAM moves, fb sampling)
- *   gputiming 0|1             full GPU sync and timing at every present
- *   xfertest     checks sceGxmTransferCopy beyond 16 MiB of fb
- *   spu N        profiling: skips parts of the SPU mixer (see psyz_spu.c)
- *   audiosync 0|1  the SPU's reverb and final mix on the mixer thread (0) or
- *                the game thread (1)
- *   loadtest X Y [V]  unit test of the tile reload at scene start, at native
- *                (X,Y): red written by the CPU, one green pixel drawn, the
- *                rest of its tile read back (red = reloaded, 0 = lost)
- *   breakevery N ends the fb scene every N primitive batches (0: off): every
- *                tile reload shows on screen
- *   warbreak 0|1|2  a draw over texels a primitive of the scene sampled from
- *                fb ends the scene: never, unless it samples fb itself
- *                (default), always (see fbread_x0) */
+ *   gputiming N  see gpu_timing
+ *   NAME N       a fast path's switch (see opaque_palettes), by its name */
 static void CommandOnGpuThread(void* arg) { Vita_RenderCommand(arg); }
+
+static const struct {
+    const char* name;
+    int* value;
+    int max;
+} fast_switches[] = {
+    {"opaquepal", &opaque_palettes, 1}, {"footprint", &footprint_opaque, 1},
+    {"fixedblend", &fixed_blend, 1},    {"pblend", &pblend, 1},
+    {"trim", &trim_fixed, 1},           {"fbself", &fb_self, 1},
+    {"fbpoly", &fb_polygon_feedback, 1}, {"warbreak", &war_mode, 2},
+    {"warnear", &war_near, 1},          {"gpumove", &gpu_moves_on, 1},
+    {"defermove", &defer_moves, 1},     {"fbread", &fb_reads_on, 1},
+};
+
+/* "name N": the value after a whole word, -1 when cmd is another command */
+static int CommandValue(const char* cmd, const char* name) {
+    size_t n = strlen(name);
+    if (strncmp(cmd, name, n) != 0 || (cmd[n] != 0 && cmd[n] != ' ')) {
+        return -1;
+    }
+    return atoi(cmd + n);
+}
 
 void Vita_RenderCommand(const char* cmd) {
     if (Vita_GpuThreadCall(CommandOnGpuThread, cmd, (uint32_t)strlen(cmd) + 1, false)) {
@@ -5031,267 +4573,31 @@ void Vita_RenderCommand(const char* cmd) {
     if (strncmp(cmd, "vram", 4) == 0) {
         debug_show_vram = !debug_show_vram;
         printf("[gpu] VRAM view %s\n", debug_show_vram ? "on" : "off");
-    } else if (strncmp(cmd, "tracefb", 7) == 0) {
-        tracefb_threshold = atoi(cmd + 7);
-        printf("[gpu] tracefb armed: %d fb reads\n", tracefb_threshold);
-    } else if (strncmp(cmd, "mixprio", 7) == 0) {
-        extern int Vita_AudioSetMixerPriority(int priority);
-        int priority = atoi(cmd + 7);
-        printf("[gpu] audio mixer priority %d: 0x%08X\n", priority,
-               (unsigned)Vita_AudioSetMixerPriority(priority));
-    } else if (strncmp(cmd, "profprims", 9) == 0) {
-        prof_prims = atoi(cmd + 9);
-        printf("[gpu] per-primitive timing %s\n", prof_prims ? "on" : "off");
-    } else if (strncmp(cmd, "footprint", 9) == 0) {
-        footprint_opaque = atoi(cmd + 9);
-        printf("[gpu] texel footprints %s\n", footprint_opaque ? "on" : "off");
-    } else if (strncmp(cmd, "fixedblend", 10) == 0) {
-        FlushBatch();
-        fixed_blend = atoi(cmd + 10);
-        printf("[gpu] fixed-function blending %s\n", fixed_blend ? "on" : "off");
-    } else if (strncmp(cmd, "ps1add", 6) == 0) {
-        FlushBatch();
-        ps1_add = atoi(cmd + 6);
-        printf("[gpu] PS1 5-bit sums for B+F, B-F, B+F/4 %s\n", ps1_add ? "on" : "off");
-    } else if (strncmp(cmd, "pblend", 6) == 0) {
-        FlushBatch();
-        pblend = atoi(cmd + 6);
-        printf("[gpu] fixed-function blends of flat primitives through palettes %s\n",
-               pblend ? "on" : "off");
-    } else if (strncmp(cmd, "trim", 4) == 0) {
-        FlushBatch();
-        trim_fixed = atoi(cmd + 4);
-        printf("[gpu] trimming the fixed-function blends %s\n", trim_fixed ? "on" : "off");
     } else if (strncmp(cmd, "trace", 5) == 0) {
         trace_frames = atoi(cmd + 5);
         if (trace_frames <= 0) {
             trace_frames = 1;
         }
         printf("[gpu] tracing %d frame(s)\n", trace_frames);
-    } else if (strncmp(cmd, "probe", 5) == 0) {
-        /* probe X Y N: fb pixels of native row Y, columns X..X+N-1 (all the
-         * internal-resolution pixels of the first sub-row), after the GPU */
-        int x = 0, y = 0, n = 8;
-        sscanf(cmd + 5, "%d %d %d", &x, &y, &n);
-        x = CLAMP(x, 0, VRAM_W - 1);
-        y = CLAMP(y, 0, VRAM_H - 1);
-        n = CLAMP(n, 1, VRAM_W - x);
-        n = SDL_min(n, 32);
-        FinishGpu();
-        sceGxmDisplayQueueFinish();
-        printf("[probe] fb row %d (native %d), from native x %d, display %d,%d:", y * (int)scale,
-               y, x, display_area.x, display_area.y);
-        for (int i = 0; i < n * (int)scale; ++i) {
-            uint32_t c = ((const uint32_t*)fb_data)[(size_t)y * scale * fb_stride + (size_t)x * scale + i];
-            printf(" %06X%s", (unsigned)(c & 0xFFFFFF), c >> 31 ? "m" : "");
-        }
-        printf("\n[probe] vram16:");
-        for (int i = 0; i < n; ++i) {
-            printf(" %04X", vram16[y * VRAM_W + x + i]);
-        }
-        printf("\n");
-    } else if (strncmp(cmd, "xfertest", 8) == 0) {
-        /* does sceGxmTransferCopy reach fb offsets beyond 16 MiB? copies a
-         * 4x4 pattern from native (900,500) to (900,490), then reads the
-         * destination and where a 16 MiB wrap-around would have put it */
-        uint32_t* fb = fb_data;
-        size_t src = (size_t)500 * scale * fb_stride + 900 * scale;
-        size_t dst = (size_t)490 * scale * fb_stride + 900 * scale;
-        size_t wrap = (dst * 4 - 16u * 1024 * 1024) / 4;
-        int err;
-        FinishGpu();
-        for (int r = 0; r < 4; ++r) {
-            for (int c = 0; c < 4; ++c) {
-                fb[src + (size_t)r * fb_stride + c] = 0xFF000000u | (uint32_t)(0x112233 + r * 16 + c);
-                fb[dst + (size_t)r * fb_stride + c] = 0;
-                fb[wrap + (size_t)r * fb_stride + c] = 0;
-            }
-        }
-        err = sceGxmTransferCopy(4, 4, 0, 0, SCE_GXM_TRANSFER_COLORKEY_NONE,
-                                 SCE_GXM_TRANSFER_FORMAT_U8U8U8U8_ABGR, SCE_GXM_TRANSFER_LINEAR,
-                                 fb_data, 900 * scale, 500 * scale, (int32_t)fb_stride * 4,
-                                 SCE_GXM_TRANSFER_FORMAT_U8U8U8U8_ABGR, SCE_GXM_TRANSFER_LINEAR,
-                                 fb_data, 900 * scale, 490 * scale, (int32_t)fb_stride * 4, NULL,
-                                 0, NULL);
-        sceGxmTransferFinish();
-        printf("[xfertest] err 0x%08X, src offset %u MiB, dst offset %u MiB: dst %08X %08X, "
-               "wrapped %08X %08X\n",
-               (unsigned)err, (unsigned)(src * 4 >> 20), (unsigned)(dst * 4 >> 20),
-               (unsigned)fb[dst], (unsigned)fb[dst + 3], (unsigned)fb[wrap],
-               (unsigned)fb[wrap + 3]);
-    } else if (strncmp(cmd, "autotrace", 9) == 0) {
-        autotrace = atoi(cmd + 9);
-        trace_cur = 0;
-        memset(trace_len, 0, sizeof(trace_len));
-        leak_frames = leak_bottom = leak_top = leak_banded = 0;
-        band_bottom_drawn = band_top_drawn = false;
-        printf("[gpu] autotrace %s\n", autotrace ? "armed" : "off");
-    } else if (strncmp(cmd, "native", 6) == 0) {
-        debug_native = atoi(cmd + 6);
-        leak_frames = leak_bottom = leak_top = leak_banded = 0;
-        printf("[gpu] native programs forced: %d\n", debug_native);
     } else if (strncmp(cmd, "gputiming", 9) == 0) {
-        /* also a full CPU-side sync before each display scene */
-        vita_gxm_gpu_timing = atoi(cmd + 9);
-        printf("[gpu] GPU timing %s\n", vita_gxm_gpu_timing ? "on" : "off");
-    } else if (strncmp(cmd, "opaquepal", 9) == 0) {
-        opaque_palettes = atoi(cmd + 9);
-        printf("[gpu] opaque palettes %s\n", opaque_palettes ? "on" : "off");
-    } else if (strncmp(cmd, "nodiscard", 9) == 0) {
-        debug_nodiscard = atoi(cmd + 9);
-        printf("[gpu] no discard %s\n", debug_nodiscard ? "on" : "off");
-    } else if (strncmp(cmd, "presentclear", 12) == 0) {
-        present_clear = atoi(cmd + 12);
-        printf("[gpu] present clear %s\n", present_clear ? "on" : "off");
-    } else if (strncmp(cmd, "abtest", 6) == 0) {
-        EndScene();
-        ab_test = atoi(cmd + 6);
-        ab_phase = 0;
+        gpu_timing = atoi(cmd + 9);
         memset(gpu_scene_us, 0, sizeof(gpu_scene_us));
         memset(gpu_scene_n, 0, sizeof(gpu_scene_n));
-        printf("[gpu] abtest %d\n", ab_test);
-    } else if (strncmp(cmd, "fbwindow", 8) == 0) {
-        EndScene();
-        fb_windows = atoi(cmd + 8);
-        printf("[gpu] fb scenes %s\n", fb_windows ? "through windows" : "on the whole surface");
-    } else if (strncmp(cmd, "loadtest", 8) == 0) {
-        /* unit test of the tile reload at scene start: red written by the
-         * CPU into fb memory, then a scene draws one green native pixel in
-         * the middle of it; after the GPU, the rest of that 32-pixel tile
-         * should still be red (reloaded), black means the reload failed */
-        static const TexMap flat = {false, 0.0f, 0.0f, 0.0f};
-        DrawState s = {PROG_FLAT, VIEW_NONE, BLEND_NONE, 0, 0, NULL};
-        int nx = 600, ny = 300; /* native, out of the picture ("loadtest X Y V") */
-        int vp = 0; /* 1: a 2048x1024 viewport current when the scene begins */
-        uint32_t* fb = fb_data;
-        sscanf(cmd + 8, "%d %d %d", &nx, &ny, &vp);
-        nx = CLAMP(nx, 24, VRAM_W - 24);
-        ny = CLAMP(ny, 24, VRAM_H - 24);
-        /* vp 2: the whole scene drawn through a 2x viewport (scale 1024):
-         * the pixel lands at twice its native position */
-        int k = vp == 2 ? 2 : (int)scale;
-        FinishGpu();
-        if (vp == 1) {
-            sceGxmSetViewport(context, 1024.0f, 1024.0f, 512.0f, 512.0f, 0.5f, 0.5f);
-        }
-        for (int y = (ny - 20) * k; y < (ny + 20) * k; ++y) {
-            for (int x = (nx - 20) * k; x < (nx + 20) * k; ++x) {
-                fb[(size_t)y * fb_stride + x] = 0xFF0000FFu; /* opaque red */
+        printf("[gpu] GPU timing %d\n", gpu_timing);
+    } else {
+        for (unsigned i = 0; i < sizeof(fast_switches) / sizeof(fast_switches[0]); ++i) {
+            int value = CommandValue(cmd, fast_switches[i].name);
+            if (value >= 0) {
+                /* the batch drawn so far keeps the state it was made for */
+                FlushBatch();
+                if (fast_switches[i].value == &defer_moves) {
+                    FlushMoves();
+                }
+                *fast_switches[i].value = SDL_min(value, fast_switches[i].max);
+                printf("[gpu] %s %d\n", fast_switches[i].name, *fast_switches[i].value);
+                return;
             }
         }
-        UseState(&s);
-        NeedRect((float)nx, (float)ny, (float)(nx + 1), (float)(ny + 1));
-        if (vp == 2) {
-            BeginFbScene();
-            sceGxmSetViewport(context, 1024.0f, 1024.0f, 512.0f, 512.0f, 0.5f, 0.5f);
-        }
-        EmitFastRect((float)nx, (float)ny, (float)(nx + 1), (float)(ny + 1), 0, 0, 0, 0, 0, 255, 0,
-                     &flat, false);
-        FinishGpu();
-        {
-            int cx = nx * k, cy = ny * k;
-            int tx = cx & ~31, ty = cy & ~31;
-            printf("[gpu] loadtest %ux: drawn pixel %08X, same tile corners %08X %08X %08X %08X, "
-                   "other tile %08X\n",
-                   scale, (unsigned)fb[(size_t)cy * fb_stride + cx],
-                   (unsigned)fb[(size_t)(ty + 1) * fb_stride + tx + 1],
-                   (unsigned)fb[(size_t)(ty + 1) * fb_stride + tx + 30],
-                   (unsigned)fb[(size_t)(ty + 30) * fb_stride + tx + 1],
-                   (unsigned)fb[(size_t)(ty + 30) * fb_stride + tx + 30],
-                   (unsigned)fb[(size_t)(ty + 40) * fb_stride + tx + 40]);
-        }
-    } else if (strncmp(cmd, "breakevery", 10) == 0) {
-        debug_break_every = atoi(cmd + 10);
-        debug_break_count = 0;
-        printf("[gpu] scene break every %d primitive(s)\n", debug_break_every);
-    } else if (strncmp(cmd, "deps", 4) == 0) {
-        debug_deps = atoi(cmd + 4);
-        printf("[gpu] scene dependencies %s\n", debug_deps ? "on" : "off");
-    } else if (strncmp(cmd, "defermove", 9) == 0) {
-        FlushMoves();
-        defer_moves = atoi(cmd + 9);
-        leak_frames = leak_bottom = leak_top = leak_banded = 0;
-        probe_frames = probe_leaks = 0;
-        printf("[gpu] deferred moves %s\n", defer_moves ? "on" : "off");
-    } else if (strncmp(cmd, "syncprobe", 9) == 0) {
-        debug_syncprobe = atoi(cmd + 9);
-        probe_frames = probe_leaks = 0;
-        probe_n = 0;
-        printf("[gpu] syncprobe %d\n", debug_syncprobe);
-    } else if (strncmp(cmd, "xfersync", 8) == 0) {
-        debug_xfersync = atoi(cmd + 8);
-        leak_frames = leak_bottom = leak_top = leak_banded = 0;
-        printf("[gpu] xfersync %d\n", debug_xfersync);
-    } else if (strncmp(cmd, "gpumove", 7) == 0) {
-        gpu_moves_on = atoi(cmd + 7);
-        leak_frames = leak_bottom = leak_top = leak_banded = 0;
-        printf("[gpu] GPU moves %s\n", gpu_moves_on ? "on" : "off");
-    } else if (strncmp(cmd, "fbread", 6) == 0) {
-        fb_reads_on = atoi(cmd + 6);
-        printf("[gpu] fb reads %s\n", fb_reads_on ? "on" : "off");
-    } else if (strncmp(cmd, "warbreak", 8) == 0) {
-        war_mode = atoi(cmd + 8);
-        printf("[gpu] draws over texels sampled from fb end the scene: %s\n",
-               war_mode == 0 ? "never" : war_mode == 1 ? "unless they sample fb too" : "always");
-    } else if (strncmp(cmd, "warnear", 7) == 0) {
-        war_near = atoi(cmd + 7);
-        printf("[gpu] fb reads of polygons within their footprint %s\n",
-               war_near ? "not recorded" : "recorded");
-    } else if (strncmp(cmd, "outside", 7) == 0) {
-        skip_outside = atoi(cmd + 7);
-        printf("[gpu] polygons wholly outside the drawing area %s\n",
-               skip_outside ? "dropped first" : "prepared as before");
-    } else if (strncmp(cmd, "fbself", 6) == 0) {
-        FlushBatch();
-        fb_self = atoi(cmd + 6);
-        printf("[gpu] polygons sampling their own pixels: %s\n",
-               !programs[PROG_TEX_FBSELF].fp ? "program unavailable"
-               : fb_self                      ? "read from the tile"
-                                              : "sampled from fb");
-    } else if (strncmp(cmd, "geometry", 8) == 0) {
-        /* A/B tests of RE:INTEGRAL's projected geometry (bits: see geom_debug) */
-        extern volatile int vita_geometry_lookups, vita_geometry_profile;
-        extern volatile int vita_geometry_keep_culled;
-        extern int vita_geometry_thin_faces;
-        FlushBatch();
-        geom_debug = atoi(cmd + 8);
-        vita_geometry_lookups = !(geom_debug & 4);
-        vita_geometry_profile = (geom_debug & 8) != 0;
-        vita_geometry_thin_faces = geom_debug & 16    ? 3
-                                   : geom_debug & 128 ? 2
-                                   : geom_debug & 64  ? 1
-                                                      : 0;
-        vita_geometry_keep_culled = !(geom_debug & 32);
-        printf("[gpu] projected geometry: precision %s, texture correction %s\n",
-               geom_precision && (geom_debug & 1) ? "on" : "off", UseWPrograms() ? "on" : "off");
-    } else if (strncmp(cmd, "fbpoly", 6) == 0) {
-        fb_polygon_feedback = atoi(cmd + 6);
-        printf("[gpu] polygons sampling fb end the scene for %s\n",
-               fb_polygon_feedback ? "other primitives only" : "any overlap");
-    } else if (strncmp(cmd, "dprobe", 6) == 0) {
-        /* dprobe Y: the last displayed buffer, screen row Y, columns 0..47 */
-        int y = 0;
-        const uint32_t* shown;
-        sscanf(cmd + 6, "%d", &y);
-        y = CLAMP(y, 0, SCREEN_H - 1);
-        FinishGpu();
-        sceGxmDisplayQueueFinish();
-        shown = display_block[front_buffer].base;
-        printf("[dprobe] display %u row %d:", front_buffer, y);
-        for (int i = 0; i < 48; i += 2) {
-            printf(" %06X", (unsigned)(shown[y * SCREEN_W + i] & 0xFFFFFF));
-        }
-        printf("\n");
-    } else if (strncmp(cmd, "spu", 3) == 0) {
-        extern int Psyz_SpuDebugSkip;
-        Psyz_SpuDebugSkip = atoi(cmd + 3);
-        printf("[gpu] SPU parts skipped: %d\n", Psyz_SpuDebugSkip);
-    } else if (strncmp(cmd, "audiosync", 9) == 0) {
-        extern volatile int vita_audio_sync_request;
-        vita_audio_sync_request = atoi(cmd + 9);
-        printf("[gpu] SPU back stage on the %s thread\n",
-               vita_audio_sync_request ? "game" : "mixer");
-    } else {
         printf("[gpu] unknown command: %s\n", cmd);
     }
 }
@@ -5371,7 +4677,7 @@ void Vita_RenderStatsReport(unsigned frames) {
         printf("[gpu] projected geometry: %u of %u polygons per frame (precision %s, mean "
                "vertex shift %.3f px; textures %s); lookups at DrawOTag %.2f ms per frame\n",
                stats.projected / frames, stats.polygons / frames,
-               geom_precision && (geom_debug & 1) ? "on" : "off",
+               geom_precision ? "on" : "off",
                stats.precise_vertices ? stats.precise_shift / stats.precise_vertices : 0.0,
                UseWPrograms() ? "corrected" : "affine",
                Vita_GpuThreadTakeGeometryTime() / 1000.0 / frames);
@@ -5390,19 +4696,16 @@ void Vita_RenderStatsReport(unsigned frames) {
         present_end_us = present_begin_us = present_display_us = present_queue_us =
             present_next_us = 0;
     }
-    if (vita_gxm_gpu_timing) {
+    if (gpu_timing) {
         printf("[gpu] GPU time per frame: fb scenes %.2f ms, display scene %.2f ms\n",
                gpu_fb_us / 1000.0 / frames, gpu_display_us / 1000.0 / frames);
         gpu_fb_us = gpu_display_us = 0;
-        if (vita_gxm_gpu_timing == 2) {
-            for (int h = 0; h < (ab_test ? 2 : 1); ++h) {
-                const uint64_t* us = gpu_scene_us[h];
-                const unsigned* n = gpu_scene_n[h];
-                printf("[gpu] GPU time per scene%s: 1st %.2f ms (%u), 2nd %.2f ms (%u), later %.2f ms (%u)\n",
-                       h ? " B" : "", n[0] ? us[0] / 1000.0 / n[0] : 0.0, n[0],
-                       n[1] ? us[1] / 1000.0 / n[1] : 0.0, n[1], n[2] ? us[2] / 1000.0 / n[2] : 0.0,
-                       n[2]);
-            }
+        if (gpu_timing == 2) {
+            const uint64_t* us = gpu_scene_us;
+            const unsigned* n = gpu_scene_n;
+            printf("[gpu] GPU time per scene: 1st %.2f ms (%u), 2nd %.2f ms (%u), later %.2f ms (%u)\n",
+                   n[0] ? us[0] / 1000.0 / n[0] : 0.0, n[0], n[1] ? us[1] / 1000.0 / n[1] : 0.0,
+                   n[1], n[2] ? us[2] / 1000.0 / n[2] : 0.0, n[2]);
             memset(gpu_scene_us, 0, sizeof(gpu_scene_us));
             memset(gpu_scene_n, 0, sizeof(gpu_scene_n));
         }

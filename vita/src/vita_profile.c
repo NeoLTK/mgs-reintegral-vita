@@ -16,7 +16,7 @@
 
 static const char* const names[VPROF_COUNT] = {
     "game", "upload", "render", "present", "audio", "vsync", "io", "debug",
-    "pump", "video", "cdvbl", "kernel", "prims", "xfer", "gpuwait", "svc", "kpoll",
+    "pump", "video", "cdvbl", "kernel", "xfer", "gpuwait", "svc", "kpoll",
     "mix"};
 static uint64_t totals[VPROF_COUNT];
 static unsigned counts[VPROF_COUNT];

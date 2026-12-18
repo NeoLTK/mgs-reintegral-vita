@@ -279,10 +279,7 @@ static void SetClocks(void) {
 }
 
 /* defined by the GXM renderer; absent (weak, NULL) from software builds */
-extern int vita_gxm_gpu_timing __attribute__((weak));
-extern int vita_gxm_fb_tight __attribute__((weak));
 extern int vita_gxm_scale_override __attribute__((weak));
-extern int vita_gxm_vram_cdram __attribute__((weak));
 
 int vita_test_codec_skip; /* --vita-test-codec-skip (menu/radio.c) */
 
@@ -328,39 +325,16 @@ static const char* VitaArgValue(const char* prefix) {
 static int HostMain(void) {
     int code;
     Vita_SettingsStart(); /* args.txt's, which the menus write */
-    if (HasArg("--vita-gpu-timing") && &vita_gxm_gpu_timing) {
-        vita_gxm_gpu_timing = 1;
-    }
-    if (HasArg("--vita-fb-tight") && &vita_gxm_fb_tight) {
-        vita_gxm_fb_tight = 1;
-    }
-    if (HasArg("--vita-fb-pow2") && &vita_gxm_fb_tight) {
-        vita_gxm_fb_tight = 0; /* fb rows padded to a power of two */
-    }
     /* the internal scale, 3 or 2, whatever the output size (RE:INTEGRAL
      * derives it from --resolution) */
     if (&vita_gxm_scale_override) {
         vita_gxm_scale_override = 3 - Vita_SettingValue(SET_SCALE);
-    }
-    if (HasArg("--vita-vram-lpddr") && &vita_gxm_vram_cdram) {
-        vita_gxm_vram_cdram = 0;
     }
     printf("[vita] command line:");
     for (int i = 0; i < host_argc; ++i) {
         printf(" %s", host_argv[i]);
     }
     printf("\n");
-    {
-        /* what one profiler clock read costs: the renderer reads two per
-         * primitive unless "profprims 0" */
-        extern uint64_t Vita_ProfileNow(void);
-        uint64_t t0 = Vita_ProfileNow(), t1;
-        for (int i = 0; i < 10000; ++i) {
-            (void)Vita_ProfileNow();
-        }
-        t1 = Vita_ProfileNow();
-        printf("[vita] profiler clock read: %.3f us\n", (double)(t1 - t0) / 10000.0);
-    }
     if (HasArg("--vita-selftest")) {
         code = Vita_SelfTest();
         Vita_ThreadsReport();
