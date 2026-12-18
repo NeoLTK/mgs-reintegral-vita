@@ -20,12 +20,9 @@
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
-#include <dirent.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #include "vita_gpu_thread.h"
 #include "vita_port.h"
@@ -342,43 +339,6 @@ static int HostMain(void) {
     }
     if (HasArg("--vita-shadertest")) {
         return Vita_ShaderTest();
-    }
-    /* test hook: open each save of bu00 as the game's load does (vita_file.c) */
-    if (HasArg("--vita-test-card")) {
-        extern int psyz_open(const char* devname, int flags);
-        extern int psyz_close(int fd);
-        DIR* dir = opendir("bu00");
-        struct dirent* entry;
-        printf("[card test] bu00: %s\n", dir ? "opened" : "cannot open");
-        while (dir && (entry = readdir(dir)) != NULL) {
-            char device[300];
-            struct stat st;
-            int fd;
-            if (entry->d_name[0] == '.') {
-                continue;
-            }
-            snprintf(device, sizeof(device), "bu00:%s", entry->d_name);
-            {
-                char path[300];
-                snprintf(path, sizeof(path), "bu00/%s", entry->d_name);
-                fd = open(path, O_RDONLY);
-                printf("[card test] newlib open %s: %d", path, fd);
-                if (fd >= 0) {
-                    int r = fstat(fd, &st);
-                    printf(", fstat %d mode 0%o size %ld", r, (unsigned)st.st_mode, (long)st.st_size);
-                    close(fd);
-                }
-                printf("\n");
-            }
-            fd = psyz_open(device, 0x0001 | 0x8000); /* FREAD | FASYNC */
-            printf("[card test] psyz_open %s: %d\n", device, fd);
-            if (fd >= 0) {
-                psyz_close(fd);
-            }
-        }
-        if (dir) {
-            closedir(dir);
-        }
     }
     /* the SPU's reverb and final mix on the second core, unless the setting
      * says otherwise */

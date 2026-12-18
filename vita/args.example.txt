@@ -89,7 +89,14 @@
 #                          still follows the test card (shown only with a save on it)
 # --vita-test-no-disc-two  for tests: as if ux0:data/mgs/disc2.cue were missing (the
 #                          disc-change screen and Continue then say what to copy)
+# --vita-test-stealth-only for tests, with --vita-stealth: the camouflage and no other item
+# --vita-test-codec-skip   for tests: the first Codec line skipped while its voice stream
+#                          starts (where the Codec once froze)
+# --vita-test-gpu-delay    for tests: each frame drawn 12 ms late on the GPU thread, while
+#                          the game runs its next frame
 # --vita-selftest          self-test of the Vita layer, without the discs
+# --vita-shadertest        compiles small test programs and reports which shader features
+#                          the console's compiler accepts, without the game
 # --stage s00a             start directly at a stage (s00a: the dock)
 # --fast-loading 1         faster loading
 # --bonus-items 1          bonus items

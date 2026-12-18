@@ -120,11 +120,15 @@ target_compile_definitions(psyz PRIVATE
     PSYZ_CUSTOM_PRESENTATION    # --widescreen: 16:9 presentation of the 4:3 buffer
     "PSYZ_TITLE=\"RE:INTEGRAL\"")
 target_compile_options(psyz PRIVATE
-    -std=gnu17 -O2 -fno-strict-aliasing -fwrapv -w)
-set_source_files_properties(
-    ${VITA_SRC}/vita_render_sw.c ${VITA_SRC}/vita_render_gxm.c ${VITA_SRC}/vita_input.c
-    ${VITA_SRC}/vita_file.c ${VITA_SRC}/vita_profile.c ${VITA_SRC}/vita_audio.c
-    PROPERTIES COMPILE_OPTIONS "-Wall;-Wno-unused-function;-Wno-unused-variable")
+    -std=gnu17 -O2 -fno-strict-aliasing -fwrapv)
+# PSY-Z's own sources are built as they come, without warnings; this port's
+# files in the library are built with them (-w would silence -Wall too)
+set(PSYZ_VENDOR_SOURCES ${PSYZ_SOURCES})
+list(FILTER PSYZ_VENDOR_SOURCES EXCLUDE REGEX "^${VITA_SRC}/")
+set_source_files_properties(${PSYZ_VENDOR_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
+# this port's own files, in the library and in the executable alike
+file(GLOB VITA_PORT_SOURCES ${VITA_SRC}/*.c)
+set_source_files_properties(${VITA_PORT_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall")
 target_include_directories(psyz PRIVATE ${VITA_SRC})
 target_link_libraries(psyz PUBLIC SDL3::SDL3)
 
@@ -222,14 +226,6 @@ target_compile_options(mgs_vita PRIVATE
     "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/compat/vita_compat.h")
 set_source_files_properties(${RE}/src/main.c
     PROPERTIES COMPILE_DEFINITIONS "main=reintegral_main")
-set_source_files_properties(
-    ${VITA_SRC}/vita_main.c ${VITA_SRC}/vita_settings.c ${VITA_SRC}/vita_menu.c
-    ${VITA_SRC}/vita_pause.c ${VITA_SRC}/vita_card.c
-    ${VITA_SRC}/vita_livearea.c ${VITA_SRC}/vita_autosave.c
-    ${VITA_SRC}/vita_threads.c
-    ${VITA_SRC}/vita_crash.c ${VITA_SRC}/vita_log.c ${VITA_SRC}/vita_selftest.c
-    ${VITA_SRC}/vita_shader.c
-    PROPERTIES COMPILE_OPTIONS "-Wall")
 
 # Overlay data regions: the generated script gathers each overlay unit's
 # .data/.bss between MgsOverlay_<id>_begin/_end (mgs_overlay.c restores them

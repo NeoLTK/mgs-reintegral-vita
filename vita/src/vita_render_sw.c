@@ -17,7 +17,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <SDL3/SDL.h>
+/* PsyZ's shared backend header: its helpers this backend does not use */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
 #include "sdl3_common.h"
+#pragma GCC diagnostic pop
 #include "rasterizer.h"
 #include "vita_profile.h"
 

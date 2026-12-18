@@ -51,7 +51,11 @@
 #include <SDL3/SDL.h>
 /* the presentation size goes through the GPU thread (see the wrapper below) */
 #define Psyz_VideoSetPresentation Sdl3Common_SetPresentationNow
+/* PSY-Z's shared backend code: the helpers this backend does not call */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
 #include "sdl3_common.h"
+#pragma GCC diagnostic pop
 #undef Psyz_VideoSetPresentation
 #include "vita_gpu_thread.h"
 #include "vita_gxm_shaders.h"
