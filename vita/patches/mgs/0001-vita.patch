@@ -1,3 +1,15 @@
+diff --git a/build/linker_command_file.txt b/build/linker_command_file.txt
+index 951ce719f4a591c5d3262e140626a8f7001b1004..467e70c21b52e450bc9aee09320e808013692cd0 100644
+--- a/build/linker_command_file.txt
++++ b/build/linker_command_file.txt
+@@ -84,6 +84,7 @@
+     include "{{OBJ_DIR}}\game\loader.obj"
+     include "{{OBJ_DIR}}\game\alert.obj"
+     include "{{OBJ_DIR}}\game\camera.obj"
++    include "{{OBJ_DIR}}\game\camera_tps.obj"
+     include "{{OBJ_DIR}}\game\map.obj"
+ 
+     ; libdg.lib (cont.)
 diff --git a/source/animal/zako11e/zk11ethink.c b/source/animal/zako11e/zk11ethink.c
 index bc157ba66e3cbacb6f7662fcc47a3fd9cb717806..75d1b9f1e54e7f9258fa459234d5a17c963699b6 100644
 --- a/source/animal/zako11e/zk11ethink.c
@@ -1255,42 +1267,171 @@ index bd3abd4480a0269d48391b476514463bd647417f..13586856df80e0a4dd6d61e9641876af
      work->field_58 = 0;
      work->field_5E = 2;
 diff --git a/source/game/camera.c b/source/game/camera.c
-index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..5b41eb04e655c44bcc59b913ec021b5baec7e279 100644
+index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..4c6404928fb4eaea3fe7fe8cd871407c0db67838 100644
 --- a/source/game/camera.c
 +++ b/source/game/camera.c
-@@ -18,6 +18,10 @@ STATIC int     SECTION(".sbss") dword_800ABA84; // UNUSED
- STATIC SVECTOR SECTION(".sbss") svec_800ABA88;
- STATIC int     SECTION(".sbss") dword_800ABA90;
- STATIC int     SECTION(".sbss") dword_800ABA94;
-+#ifdef __vita__
-+/* PS Vita: the next blend starts from the view on screen (Vita_TpsHold) */
-+static int tps_blend_from;
-+#endif
+@@ -65,7 +65,11 @@ Camera Attributes:
+  TYPE: UNSIGNED INT (FLAG);
+ */
  
- int SECTION(".sbss") GM_CameraShakeOffset;
- int SECTION(".sbss") GM_event_camera_flag;
-@@ -508,6 +512,16 @@ STATIC void camera_act_helper4_8002F78C(void)
++#ifdef __vita__
++void MakeRotate( SVECTOR *cam, SVECTOR *trg, SVECTOR *rot, int *track );
++#else
+ static void MakeRotate( SVECTOR *cam, SVECTOR *trg, SVECTOR *rot, int *track );
++#endif
+ static void MakeTarget( SVECTOR *cam, SVECTOR *trg, SVECTOR *rot, int *track );
+ static void MakeCamera( SVECTOR *cam, SVECTOR *trg, SVECTOR *rot, int *track );
+ 
+@@ -144,7 +148,11 @@ static void SaturatedAdd( SVECTOR *vec1, SVECTOR *vec2, SVECTOR *vec3 )
+     }
+ }
+ 
++#ifdef __vita__
++void SaturatedSub( SVECTOR *vec1, SVECTOR *vec2, SVECTOR *vec3 ) /* also camera_tps.c */
++#else
+ static void SaturatedSub( SVECTOR *vec1, SVECTOR *vec2, SVECTOR *vec3 )
++#endif
+ {
+     short *v1, *v2, *v3;
+     int    i, val;
+@@ -508,6 +516,15 @@ STATIC void camera_act_helper4_8002F78C(void)
      {
          MakeRotate(&GM_Camera.position, &GM_Camera.target, &GM_Camera.rotate, &GM_Camera.track);
  
 +#ifdef __vita__
-+        if (tps_blend_from)
++        if (Vita_TpsTakeBlendFrom())
 +        {
 +            /* the view on screen was the third-person one, not the stage's
 +               camera that svec_800ABA88 follows: no jump by the target's
 +               move since that camera, the view eases from where it is */
 +            svec_800ABA88 = GM_Camera.position;
-+            tps_blend_from = 0;
 +        }
 +#endif
          GV_SubVec3(&GM_Camera.position, &svec_800ABA88, &vec);
          GV_AddVec3(&vec, &gUnkCameraStruct2_800B7868.position, &gUnkCameraStruct2_800B7868.position);
  
-@@ -921,6 +935,1402 @@ void GM_PanCamera(SVECTOR *pan)
-     GV_AddVec3(&svec_800ABA88, pan, &svec_800ABA88);
+@@ -595,7 +612,11 @@ STATIC void camera_act_helper7_8002FB54()
+     }
  }
  
 +#ifdef __vita__
++void MakeRotate( SVECTOR *cam, SVECTOR *trg, SVECTOR *rot, int *track ) /* also camera_tps.c */
++#else
+ static void MakeRotate( SVECTOR *cam, SVECTOR *trg, SVECTOR *rot, int *track )
++#endif
+ {
+     SVECTOR tmp;
+ 
+@@ -921,6 +942,7 @@ void GM_PanCamera(SVECTOR *pan)
+     GV_AddVec3(&svec_800ABA88, pan, &svec_800ABA88);
+ }
+ 
++
+ static void Act(GV_ACT *work)
+ {
+     int changed;
+@@ -960,11 +982,20 @@ static void Act(GV_ACT *work)
+             camera_act_helper4_8002F78C();
+         }
+ 
++#ifdef __vita__
++        Vita_TpsCameraFrame(); /* the third-person camera (camera_tps.c) */
++#endif
+         DG_MakeCameraMatrix(DG_Chanl(0),
+             &gUnkCameraStruct2_800B7868.position,
+             &gUnkCameraStruct2_800B7868.target,
+             gUnkCameraStruct2_800B7868.zoom);
+     }
++#ifdef __vita__
++    else
++    {
++        Vita_TpsCameraDemo();
++    }
++#endif
+ }
+ 
+ void *NewCameraSystem(void)
+@@ -993,6 +1024,9 @@ void *NewCameraSystem(void)
+     GM_SnakeCamera.rotate2.vx = 0;
+     GM_SnakeCamera.rotate2.vy = 2048;
+     GM_SnakeCamera.rotate2.vz = 0;
++#ifdef __vita__
++    Vita_TpsCameraNewStage();
++#endif
+ 
+     return (void *)work;
+ }
+diff --git a/source/game/camera.h b/source/game/camera.h
+index 336bf6ff3798585871311cf58e62faae6c62bf83..b308f6df5d8d082e4e299a35d3a4ebf38687927b 100644
+--- a/source/game/camera.h
++++ b/source/game/camera.h
+@@ -94,4 +94,28 @@ void GM_CameraLimitTrace(int param_1);
+ void GM_ExitBehindCamera(void);
+ void GM_CheckBehindCamera(HZD_HDL *pHzdMap, CONTROL *pControl);
+ 
++#ifdef __vita__
++/* Vita port, the third-person mode and its twin-stick aim (camera_tps.c) */
++extern CONTROL *vita_snake_control; /* the player's own Snake, whom that view follows */
++extern int vita_tps_lying;          /* he lies down for the PSG-1 (chara/snake/sna_init.c) */
++int  Vita_TpsAiming(void);          /* non-zero while he aims in that mode */
++int  Vita_TpsAimPad(void);          /* the same, asked just before the pad is read (libgv/pad.c) */
++int  Vita_AimPad(void);             /* 0 the game's own aim, 1 the right stick's, -1 from the next frame on */
++int  Vita_AimPadLate(void);         /* he has just stopped aiming: the pad still has the right stick */
++int  Vita_AimStep(int axis, int raw, int speed);
++int  Vita_AimSpeed(int axis, const GV_PAD *pad, int speed); /* the same from a pad, the scope's and the camera's */
++int  Vita_TpsLooks(const CONTROL *control, int min, int max, int *yaw, int *pitch);
++int  Vita_TpsSeesHim(void);         /* just out of his eyes, that view has him in front of it */
++int  Vita_TpsStickSeen(int dir);    /* against a wall, the stick's direction by the view shown */
++int  Vita_AimWalking(void);         /* he walks while he aims (chara/snake/sna_init.c) */
++void Vita_AimStick(unsigned char *x, unsigned char *y); /* vita/src/vita_input.c */
++void Vita_WalkStick(float *x, float *y);
++/* for the camera's actor (camera.c) */
++void Vita_TpsCameraFrame(void);
++void Vita_TpsCameraDemo(void);
++void Vita_TpsCameraNewStage(void);
++int  Vita_TpsTakeBlendFrom(void);
++void Vita_TpsHold(int on);
++#endif
++
+ #endif // __MGS_GAME_CAMERA_H__
+diff --git a/source/game/camera_tps.c b/source/game/camera_tps.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..60a3ef724e0a7596bb5cd4eebc8dd88e6793321f
+--- /dev/null
++++ b/source/game/camera_tps.c
+@@ -0,0 +1,1455 @@
++/* PS Vita port: the third-person camera and the twin-stick aim, the camera's
++ * actor (camera.c) calling it every frame (Vita_TpsCameraFrame). */
++#ifdef __vita__
++#include "camera.h"
++
++#include <stdio.h>
++#include <sys/types.h>
++#include <libgte.h>
++#include <libgpu.h>
++
++#include "mgstype.h"
++#include "libgv/libgv.h"
++#include "libdg/libdg.h"
++#include "libhzd/libhzd.h"
++
++#include "game.h"
++#include "strcode.h"
++
++/* camera.c */
++extern int GM_800AB448; /* the frames of the stage's corner view (STATIC: global natively) */
++void sub_8002ED68(int arg0);
++void MakeRotate(SVECTOR *cam, SVECTOR *trg, SVECTOR *rot, int *track);
++void SaturatedSub(SVECTOR *vec1, SVECTOR *vec2, SVECTOR *vec3);
++
++static inline int camera_clamp(int val, int min, int max)
++{
++    return val < min ? min : val > max ? max : val;
++}
++
++/* the next blend of the game's starts from the view on screen (Vita_TpsHold) */
++static int tps_blend_from;
++
 +/* Experimental third-person camera (Vita port; the view comes from the
 + * options menu, the pause menu or, with that setting on, a double tap on the
 + * left of the front screen's centre, which cycles the game's cameras, near,
@@ -2684,71 +2825,36 @@ index 7abccad2de3b2e1ba5785a1efaa8d98d768d432e..5b41eb04e655c44bcc59b913ec021b5b
 +    tps_active = 1;
 +    tps_looks = 1;
 +}
-+#endif
 +
- static void Act(GV_ACT *work)
- {
-     int changed;
-@@ -960,11 +2370,22 @@ static void Act(GV_ACT *work)
-             camera_act_helper4_8002F78C();
-         }
- 
-+#ifdef __vita__
-+        VitaTpsCamera();
-+        tps_shown_eye = gUnkCameraStruct2_800B7868.position; /* for the blends */
-+        tps_shown_at = gUnkCameraStruct2_800B7868.target;
-+#endif
-         DG_MakeCameraMatrix(DG_Chanl(0),
-             &gUnkCameraStruct2_800B7868.position,
-             &gUnkCameraStruct2_800B7868.target,
-             gUnkCameraStruct2_800B7868.zoom);
-     }
-+#ifdef __vita__
-+    else
-+    {
-+        tps_looks = tps_aimed = tps_easing = 0; /* a demo's own camera */
-+    }
-+#endif
- }
- 
- void *NewCameraSystem(void)
-@@ -993,6 +2414,9 @@ void *NewCameraSystem(void)
-     GM_SnakeCamera.rotate2.vx = 0;
-     GM_SnakeCamera.rotate2.vy = 2048;
-     GM_SnakeCamera.rotate2.vz = 0;
-+#ifdef __vita__
-+    tps_looks = tps_aimed = tps_easing = tps_keeps = vita_tps_lying = 0; /* another stage */
-+#endif
- 
-     return (void *)work;
- }
-diff --git a/source/game/camera.h b/source/game/camera.h
-index 336bf6ff3798585871311cf58e62faae6c62bf83..7a0be0186e48d524ce38054bac3e971d0daebafb 100644
---- a/source/game/camera.h
-+++ b/source/game/camera.h
-@@ -94,4 +94,22 @@ void GM_CameraLimitTrace(int param_1);
- void GM_ExitBehindCamera(void);
- void GM_CheckBehindCamera(HZD_HDL *pHzdMap, CONTROL *pControl);
- 
-+#ifdef __vita__
-+/* Vita port, the twin-stick aim of the third-person mode: see camera.c */
-+extern CONTROL *vita_snake_control; /* the player's own Snake, whom that view follows */
-+extern int vita_tps_lying;          /* he lies down for the PSG-1 (chara/snake/sna_init.c) */
-+int  Vita_TpsAiming(void);          /* non-zero while he aims in that mode */
-+int  Vita_TpsAimPad(void);          /* the same, asked just before the pad is read (libgv/pad.c) */
-+int  Vita_AimPad(void);             /* 0 the game's own aim, 1 the right stick's, -1 from the next frame on */
-+int  Vita_AimPadLate(void);         /* he has just stopped aiming: the pad still has the right stick */
-+int  Vita_AimStep(int axis, int raw, int speed);
-+int  Vita_AimSpeed(int axis, const GV_PAD *pad, int speed); /* the same from a pad, the scope's and the camera's */
-+int  Vita_TpsLooks(const CONTROL *control, int min, int max, int *yaw, int *pitch);
-+int  Vita_TpsSeesHim(void);         /* just out of his eyes, that view has him in front of it */
-+int  Vita_TpsStickSeen(int dir);    /* against a wall, the stick's direction by the view shown */
-+int  Vita_AimWalking(void);         /* he walks while he aims (chara/snake/sna_init.c) */
-+void Vita_AimStick(unsigned char *x, unsigned char *y); /* vita/src/vita_input.c */
-+void Vita_WalkStick(float *x, float *y);
-+#endif
++/* each frame of the camera's actor, before its matrix (camera.c Act) */
++void Vita_TpsCameraFrame(void)
++{
++    VitaTpsCamera();
++    tps_shown_eye = gUnkCameraStruct2_800B7868.position; /* for the blends */
++    tps_shown_at = gUnkCameraStruct2_800B7868.target;
++}
 +
- #endif // __MGS_GAME_CAMERA_H__
++/* a demo's own camera (camera.c Act) */
++void Vita_TpsCameraDemo(void)
++{
++    tps_looks = tps_aimed = tps_easing = 0;
++}
++
++/* another stage (camera.c NewCameraSystem) */
++void Vita_TpsCameraNewStage(void)
++{
++    tps_looks = tps_aimed = tps_easing = tps_keeps = vita_tps_lying = 0;
++}
++
++/* the third-person view was on screen when the game's blend began: taken
++   once (camera.c, the blend's start) */
++int Vita_TpsTakeBlendFrom(void)
++{
++    int from = tps_blend_from;
++    tps_blend_from = 0;
++    return from;
++}
++#endif
 diff --git a/source/game/evpanel.c b/source/game/evpanel.c
 index 90ac2f7e8b0290ecea297be522534db9f9f5b85a..187eb38827e0cf262ad1eb864276732586c20612 100644
 --- a/source/game/evpanel.c
