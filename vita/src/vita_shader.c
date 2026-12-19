@@ -31,12 +31,22 @@ static SceShaccCgSourceFile source_file;
 static SceShaccCgCompileOptions options;
 static SceShaccCgCallbackList callbacks;
 
-static uint64_t Fnv1a64(const char* text) {
-    uint64_t hash = 14695981039346656037ull;
-    for (; *text; ++text) {
-        hash = (hash ^ (unsigned char)*text) * 1099511628211ull;
+/* what the compiler is asked besides the source: the cache's key covers it
+ * too, so that a program compiled otherwise is not taken from the cache */
+static const struct {
+    int optimization, fastmath, fastprecision, fastint;
+} compile_flags = {3, 1, 0, 1};
+
+static uint64_t Fnv1a64(uint64_t hash, const void* data, size_t size) {
+    for (size_t i = 0; i < size; ++i) {
+        hash = (hash ^ ((const unsigned char*)data)[i]) * 1099511628211ull;
     }
     return hash;
+}
+
+static uint64_t CacheKey(const char* source) {
+    uint64_t hash = Fnv1a64(14695981039346656037ull, source, strlen(source));
+    return Fnv1a64(hash, &compile_flags, sizeof(compile_flags));
 }
 
 static void* AllocCb(unsigned int size) { return malloc(size); }
@@ -156,10 +166,10 @@ static void* Compile(const char* name, const char* source, int profile,
         profile == VITA_SHADER_FRAGMENT ? SCE_SHACCCG_PROFILE_FP : SCE_SHACCCG_PROFILE_VP;
     options.entryFunctionName = "main";
     options.locale = SCE_SHACCCG_ENGLISH;
-    options.optimizationLevel = 3;
-    options.useFastmath = 1;
-    options.useFastprecision = 0;
-    options.useFastint = 1;
+    options.optimizationLevel = compile_flags.optimization;
+    options.useFastmath = compile_flags.fastmath;
+    options.useFastprecision = compile_flags.fastprecision;
+    options.useFastint = compile_flags.fastint;
     options.warningLevel = 1;
 
     output = sceShaccCgCompileProgram(&options, &callbacks, 0);
@@ -194,7 +204,7 @@ const SceGxmProgram* Vita_ShaderGet(const char* name, const char* source,
     int err;
 
     snprintf(path, sizeof(path), SHADER_DIR "/%s-%016llx.gxp", name,
-             (unsigned long long)Fnv1a64(source));
+             (unsigned long long)CacheKey(source));
     program = ReadCache(path, &size);
     if (!program) {
         program = Compile(name, source, profile, &size);
