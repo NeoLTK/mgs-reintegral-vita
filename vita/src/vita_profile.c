@@ -101,14 +101,14 @@ void Vita_ProfileReport(const char* tag) {
         snprintf(line + n, sizeof(line) - n, " ms/frame, %u audio samples",
                  audio_frames);
     }
-    puts(line);
+    printf("%s\n", line); /* one write, not two (vita_main.c OpenLog) */
     n = snprintf(line, sizeof(line), "[prof] %u hitches > %d ms, slowest frame %.1f ms:",
                  hitches, HITCH_US / 1000, worst_frame_us / 1000.0);
     for (int i = 0; i < VPROF_COUNT && n > 0 && n < (int)sizeof(line); ++i) {
         n += snprintf(line + n, sizeof(line) - n, " %s %.1f", names[i],
                       worst_slots[i] / 1000.0);
     }
-    puts(line);
+    printf("%s\n", line); /* one write, not two (vita_main.c OpenLog) */
     {
         PsyzAudioStats audio;
         if (Psyz_AudioStats(&audio) == 0) {

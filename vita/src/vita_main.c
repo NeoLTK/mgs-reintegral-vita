@@ -45,8 +45,7 @@ static void SDLCALL LogToStdout(void* userdata, int category,
     (void)userdata;
     (void)category;
     (void)priority;
-    fputs(message, stdout);
-    fputc('\n', stdout);
+    printf("%s\n", message); /* one write (see OpenLog) */
 }
 
 static int FileExists(const char* path) {
@@ -242,7 +241,12 @@ static void OpenLog(void) {
     /* both streams append, so neither overwrites what the other wrote */
     freopen(VITA_DATA_DIR "/log.txt", "a", stdout);
     freopen(VITA_DATA_DIR "/log.txt", "a", stderr);
-    setvbuf(stdout, NULL, _IOLBF, 0);
+    /* unbuffered: VitaSDK's newlib has no stream locks (its __lock_acquire_recursive
+     * does nothing), and the threads that print at once (the game's, the GPU's:
+     * the reports of --vita-profile) mixed their lines in a shared buffer, with
+     * zero bytes. Unbuffered, a printf formats on its own stack and reaches
+     * _write_r in one piece, which vita_log.c takes under its lock. */
+    setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
     /* the memory card writes themselves move to a background thread */
     Vita_LogStartAsync(VITA_DATA_DIR "/log.txt");
