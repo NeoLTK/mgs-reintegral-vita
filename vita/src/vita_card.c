@@ -8,8 +8,9 @@
  * game has none, so its first quick save adds an entry. A save's file name
  * holds its play time: replacing is writing the new file and erasing the old
  * one, in that order when the card has room for both, the other way round on
- * a full card, as the game's own overwrite does. The quick load loads the
- * current save.
+ * a full card, as the game's own overwrite does, the old one then kept in
+ * memory and written back if the new one cannot be written. The quick load
+ * loads the current save.
  *
  * The last save used, loaded or written, is also kept in lastsave.txt beside
  * the card directories (without it, the newest save on the cards): the
@@ -76,6 +77,9 @@ static char current_name[NAME_MAX + 1];
 static int continue_port = -1;
 static char continue_name[NAME_MAX + 1];
 static char block[BLOCK];
+/* on a full card, the save being replaced, until the new one is written
+ * (SaveOver, Vita_CardAutoSave) */
+static char backup[BLOCK];
 /* autosave.txt, read once: the game's lists ask about each of their rows on
  * every frame. Only this file writes it (SetAutoSave, ForgetAutoSave). */
 static int auto_known, auto_port = -1;
@@ -423,12 +427,15 @@ static int GameSaveName(const char* name) {
 
 /* A save of the game in progress on a card, over the save `target` (which
  * then goes) or, without one, as a new entry: the new file first, then the
- * old one erased, the other way round on a full card. The new save is the
- * current one. The automatic save is never a target: a new entry instead. */
+ * old one erased, the other way round on a full card, where the old one is
+ * written back if the new one cannot be (an unreadable one goes all the
+ * same). The new save is the current one; the references to the old one
+ * (current, last used) change only once it is written. The automatic save is
+ * never a target: a new entry instead. */
 static int SaveOver(int port, const char* target, const char* who) {
     static char taken[BLOCKS][NAME_MAX + 1];
     char name[NAME_MAX + 1], old[NAME_MAX + 1];
-    int count, blocks, replace = 0, erased = 0;
+    int count, blocks, replace = 0, erased = 0, backed = 0;
     snprintf(old, sizeof(old), "%s", target && !IsAutoSave(port, target) ? target : "");
     if (!Vita_GameSaveReady()) {
         return VITA_CARD_NOT_HERE;
@@ -448,18 +455,25 @@ static int SaveOver(int port, const char* target, const char* who) {
         return VITA_CARD_NOT_HERE;
     }
     if (blocks >= BLOCKS) {
+        backed = ReadCard(port, old, backup) > 0;
         if (!EraseCard(port, old)) {
             printf("[card] %s: cannot erase bu%02x:%s\n", who, port * 16, old);
             return VITA_CARD_ERROR;
         }
         erased = 1;
-        Vita_CardErased(port, old);
     }
     if (!WriteCard(port, name, block)) {
-        printf("[card] %s: cannot write bu%02x:%s\n", who, port * 16, name);
+        int back = backed && WriteCard(port, old, backup);
+        printf("[card] %s: cannot write bu%02x:%s%s\n", who, port * 16, name,
+               !erased ? "" : back ? ", the replaced save written back" : ", the replaced save LOST");
+        if (erased && !back) {
+            Vita_CardErased(port, old);
+        }
         return VITA_CARD_ERROR;
     }
-    if (replace && !erased) {
+    if (erased) {
+        Vita_CardErased(port, old);
+    } else if (replace) {
         if (EraseCard(port, old)) {
             Vita_CardErased(port, old);
         } else {
@@ -512,7 +526,6 @@ int Vita_CardQuickSave(void) {
  * newest save; when the save in use was the automatic one, the new one is. */
 int Vita_CardAutoSave(void) {
     static char taken[BLOCKS][NAME_MAX + 1];
-    static char backup[BLOCK];
     char name[NAME_MAX + 1], old[NAME_MAX + 1] = "";
     int port = 0, count, blocks, exists, full, was_current;
     if (!Vita_GameSaveReady()) {
