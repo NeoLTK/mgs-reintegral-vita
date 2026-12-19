@@ -33,10 +33,10 @@ function parseArgs() {
     const out = {};
     const a = process.argv.slice(2);
     for (let i = 0; i < a.length; i += 2) {
-        if (!a[i].startsWith("--") || a[i + 1] === undefined) fail(`argument invalide : ${a[i]}`);
+        if (!a[i].startsWith("--") || a[i + 1] === undefined) fail(`invalid argument: ${a[i]}`);
         out[a[i].slice(2)] = a[i + 1];
     }
-    for (const k of ["source", "project", "out"]) if (!out[k]) fail(`--${k} manquant`);
+    for (const k of ["source", "project", "out"]) if (!out[k]) fail(`--${k} missing`);
     return out;
 }
 
@@ -57,7 +57,7 @@ function tokenizeExpr(src) {
         re.lastIndex = pos;
         if (/^\s*$/.test(src.slice(pos))) break;
         m = re.exec(src);
-        if (!m) fail(`expression Jinja non comprise : ${src}`);
+        if (!m) fail(`Jinja expression not understood: ${src}`);
         pos = re.lastIndex;
         if (m[1] !== undefined) toks.push({ t: "str", v: m[1].slice(1, -1) });
         else if (m[2] !== undefined) toks.push({ t: "op", v: m[2] });
@@ -146,7 +146,7 @@ function evalExpr(src, vars) {
     const truthy = (v) => !(v === undefined || v === null || v === false || v === "" ||
         (Array.isArray(v) && v.length === 0));
     const v = orExpr();
-    if (i !== toks.length) fail(`fin d'expression inattendue : ${src}`);
+    if (i !== toks.length) fail(`trailing tokens in the expression: ${src}`);
     return truthy(v);
 }
 
@@ -213,7 +213,7 @@ function stageConfiguration(file) {
     const cfg = JSON.parse(fs.readFileSync(file, "utf8"));
     if (cfg.version !== 1) fail("unsupported stage configuration version");
     const stages = cfg.stages;
-    if (!Array.isArray(stages) || stages.length === 0) fail("liste de stages vide");
+    if (!Array.isArray(stages) || stages.length === 0) fail("empty stage list");
     if (stages.some((s) => typeof s !== "string" || !/^[a-z][a-z0-9_]*$/.test(s)) ||
         new Set(stages).size !== stages.length) {
         fail("invalid or duplicate stage identities");
@@ -238,7 +238,7 @@ function resolveStages(source, template, project, stages, overrides) {
             const identity = posix(path.relative(sourceRoot, p)).replace(/\.c$/, "");
             if (overrides[identity]) {
                 p = path.resolve(project, overrides[identity]);
-                if (!p.startsWith(path.resolve(project) + path.sep)) fail(`surcharge hors du projet : ${identity}`);
+                if (!p.startsWith(path.resolve(project) + path.sep)) fail(`source override outside the project: ${identity}`);
             }
             if (!fs.existsSync(p)) fail(`missing translation unit: ${p}`);
             if (!paths.includes(p)) paths.push(p);
@@ -338,7 +338,7 @@ function writeRegions(outDir, overlayStages, sourceRoot) {
     const index = new Map(units.map((p, i) => [p, i]));
     const lists = Object.entries(overlayStages).map(([stage, sel]) =>
         `static const size_t stage_regions_${stage}[] = {${sel.map((p) => index.get(p)).join(", ")}};`).join("\n");
-    fs.writeFileSync(path.join(outDir, "mgs_overlay_regions.inc"),
+    writeIfChanged(path.join(outDir, "mgs_overlay_regions.inc"),
         `${decl}\nstatic MgsOverlayRegion overlay_regions[] = {\n${regions}\n};\n${lists}\n`);
 
     // One output section per unit keeps its writable data contiguous, with the
@@ -361,7 +361,7 @@ function writeRegions(outDir, overlayStages, sourceRoot) {
     }
     ld.push("}");
     ld.push("INSERT AFTER .data;");
-    fs.writeFileSync(path.join(outDir, "mgs_overlays.ld"), ld.join("\n") + "\n");
+    writeIfChanged(path.join(outDir, "mgs_overlays.ld"), ld.join("\n") + "\n");
     return units.length;
 }
 
