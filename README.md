@@ -387,7 +387,7 @@ node vita/tools/save-patches.mjs
 | `vita/sce_sys` | LiveArea images, made from the RE:INTEGRAL logo by `vita/tools/make-livearea.mjs` |
 | `vita/licenses` | The notice packed with the licenses in the VPK |
 | `vita/tools` | RE:INTEGRAL's source generator ported to Node, patch and image tools |
-| everything else | RE:INTEGRAL, unchanged apart from `src/mgs_video.c` (HUD anchored to the left or right edge in 16:9) |
+| everything else | RE:INTEGRAL, apart from the port's changes in `src/` and `include/`: the HUD and the sights in 16:9 (`mgs_video`, `mgs_sight`), the disc change (`mgs_disc`, `main.c`), language packs (`mgs_language`), the controller-port prompt (`mgs_cadence`) |
 
 ## Credits
 
