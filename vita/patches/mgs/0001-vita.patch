@@ -3497,7 +3497,7 @@ index 4c11a6fd8093cd271ed2ee60e8770c91ed608ceb..280ffe3d90a5d078f537849abb6bc9bf
  
  void GV_OriginPadSystem( int org )
 diff --git a/source/menu/datasave.c b/source/menu/datasave.c
-index aa57dacd84d6308415ead80cc401ce34bae05c63..f608f35c9204c34e764be5de6de4410710d4597c 100644
+index aa57dacd84d6308415ead80cc401ce34bae05c63..eb2d5409edf01590f8f6c1d22c3451abf62c7266 100644
 --- a/source/menu/datasave.c
 +++ b/source/menu/datasave.c
 @@ -45,6 +45,36 @@ int                         SECTION(".sbss") dword_800ABB94;
@@ -3725,7 +3725,7 @@ index aa57dacd84d6308415ead80cc401ce34bae05c63..f608f35c9204c34e764be5de6de44107
          {
              printf("Res %d\n", res3);
              dword_800ABB70->enable = 0;
-@@ -2469,3 +2614,195 @@ void menu_radio_8004D35C(void)
+@@ -2469,3 +2614,201 @@ void menu_radio_8004D35C(void)
  {
      sub_8004124C(&Work);
  }
@@ -3805,8 +3805,9 @@ index aa57dacd84d6308415ead80cc401ce34bae05c63..f608f35c9204c34e764be5de6de44107
 +/* Builds a save's card file in buffer (MEMCARD_BLOCK_SIZE bytes) and its name
 + * in name (MEMCARD_NAME_MAX + 1 bytes), ending with the first letter from A
 + * to P that leaves it different from the count names in taken (each
-+ * MEMCARD_NAME_MAX + 1 bytes). Returns 0, with the save counter put back,
-+ * when the save would not resume the stage in play (a stage change).
++ * MEMCARD_NAME_MAX + 1 bytes). Returns 0, with the save counter and the last
++ * save's time put back, when the save would not resume the stage in play (a
++ * stage change).
 + * counted 0 (the automatic save, vita/src/vita_autosave.c): the game goes on
 + * as if no save was made, neither counted (GM_SaveCount, the score screen's
 + * saves, the file holding the count unchanged) nor taken as the last save
@@ -3913,8 +3914,13 @@ index aa57dacd84d6308415ead80cc401ce34bae05c63..f608f35c9204c34e764be5de6de44107
 +    {
 +        if (counted)
 +        {
++            /* no save made after all (writeGameData set both) */
 +            GM_SaveCount--;
 +            GCL_SaveLinkVar(&GM_SaveCount);
++            GM_LastSaveHours = last_hours;
++            GM_LastSaveSeconds = last_seconds;
++            GCL_SaveLinkVar(&GM_LastSaveHours);
++            GCL_SaveLinkVar(&GM_LastSaveSeconds);
 +        }
 +        return 0;
 +    }
