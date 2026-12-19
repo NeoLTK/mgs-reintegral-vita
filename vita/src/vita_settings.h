@@ -98,6 +98,7 @@ int Vita_PageBeside(int page, unsigned hidden, int step); /* under the same page
 void Vita_SettingsDefaults(int* values, int page); /* that page's settings and its sub-pages' */
 void Vita_SettingsRead(int* values);               /* args.txt's, the defaults for the others */
 int Vita_SettingsWrite(const int* values); /* args.txt rewritten, its other lines kept; 1 if so */
+void Vita_SettingsRecover(void);           /* at the start: a write that stopped, completed */
 void Vita_SettingsStart(void);             /* args.txt's values, given to the game */
 void Vita_SettingsLive(int* values);       /* the values the game has now */
 void Vita_SettingsGive(const int* values); /* given to the game, for those it reads as it runs */

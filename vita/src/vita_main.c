@@ -406,6 +406,7 @@ int main(int argc, char** argv) {
     SDL_SetLogOutputFunction(LogToStdout, NULL);
     /* the LiveArea's items: Options opens the menu, which edits args.txt
      * before it is read; Continue starts at the last save used */
+    Vita_SettingsRecover();
     request = Vita_LiveAreaRequest();
     if (request == VITA_LIVEAREA_OPTIONS && !(choice = Vita_OptionsMenu())) {
         printf("[vita] back to the LiveArea\n");

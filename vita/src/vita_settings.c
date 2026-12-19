@@ -8,6 +8,7 @@
  * are kept as they are. */
 
 #include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -516,6 +517,17 @@ static void KeepLine(FILE* f, const char* line, const char* end) {
     }
     if (wrote) {
         fputc('\n', f);
+    }
+}
+
+/* Vita_SettingsWrite removes args.txt before it renames args.txt.new, which
+ * it wrote and closed first: a write stopped between the two left the new
+ * file complete, taken here at the start */
+void Vita_SettingsRecover(void) {
+    SceIoStat st;
+    if (sceIoGetstat(ARGS_PATH, &st) < 0 && sceIoGetstat(ARGS_PATH ".new", &st) >= 0 &&
+        sceIoRename(ARGS_PATH ".new", ARGS_PATH) >= 0) {
+        printf("[settings] " ARGS_PATH " taken back from its new copy\n");
     }
 }
 
