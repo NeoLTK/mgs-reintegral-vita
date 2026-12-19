@@ -1,0 +1,3 @@
+# The bootstrap applies these patches to Git index entries with LF line
+# endings: they stay LF in a checkout that converts line endings too.
+patches/**/*.patch text eol=lf
