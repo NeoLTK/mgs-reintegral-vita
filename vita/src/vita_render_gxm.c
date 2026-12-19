@@ -2182,6 +2182,8 @@ static void PresentationShow(int x, int y, int w, int h) {
     }
 }
 
+/* ===== before and after each draw: the scene, the tiles, the presentation ===== */
+
 static void BeforeDraw(float fx0, float fy0, float fx1, float fy1, bool samples_fb) {
     int x0, y0, x1, y1;
     DrawnRect(fx0, fy0, fx1, fy1, &x0, &y0, &x1, &y1);
@@ -2206,7 +2208,7 @@ static void MarkDrawn(float fx0, float fy0, float fx1, float fy1) {
     }
 }
 
-/* ----- fast path ----- */
+/* ===== fast path ===== */
 
 /* can the texture unit read this primitive's texels straight from a view? */
 static bool FastTexture(uint16_t tpage, int umin, int umax, int vmin, int vmax) {
@@ -2522,7 +2524,7 @@ static void EmitFastRect(float x0, float y0, float x1, float y1, float u0, float
     }
 }
 
-/* ----- slow path: psx_f, exact per-pixel emulation ----- */
+/* ===== slow path: psx_f, exact per-pixel emulation ===== */
 
 static void UseSlowStateW(bool persp) {
     DrawState s = {PROG_SLOW, VIEW_1555, BLEND_NONE, set_mask, check_mask, NULL, persp};
@@ -2577,7 +2579,7 @@ static void EmitRectSlow(float x0, float y0, float x1, float y1, int u0, int v0,
     stats.slow++;
 }
 
-/* ----- primitives ----- */
+/* ===== semi-transparent primitives, for the statistics ===== */
 
 /* a triangle's or a quad's area (v0 v1 v2, v1 v3 v2), in PS1 pixels */
 static float PrimArea(const PrimVertex* v, int count) {
@@ -2751,6 +2753,8 @@ static float EmitTrimmedTriangle(const ClipVertex* a, const ClipVertex* b, const
     return area;
 }
 
+/* ===== polygons that sample their own pixels (fb_self) ===== */
+
 /* the vertices of a polygon of a 15-bit page sample within 2.5 texels of
  * where the PS1 draws them, or of that position clamped into the drawing
  * area (clamp), and its texels spread as its pixels do (within 1.5 texels
@@ -2859,6 +2863,8 @@ static void EmitOwnPixels(PrimVertex* v, int count, bool raw, bool semi, uint16_
     MarkDrawn(fx0, fy0, fx1, fy1);
     marking_fb_polygon = false;
 }
+
+/* ===== primitives: decoding and drawing ===== */
 
 static void EmitTriangles(PrimVertex* v, int count, bool textured, bool raw, bool semi,
                           bool gouraud, uint16_t tpage, uint16_t clut) {
