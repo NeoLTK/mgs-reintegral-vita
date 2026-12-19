@@ -184,7 +184,7 @@ index 6aded0f56ed7a3c15fcc80f5adbfaf7fb81b7973..5d309f3cfd9ee989503e79fa0a534a17
      if (header.secCount == 0 && !ReserveStreamFrame(&header))
          return;
 diff --git a/psyz/src/psyz/libgpu.c b/psyz/src/psyz/libgpu.c
-index 7d9e7ff62887c11a2c6bf3217497a27e866799af..18d43a31ceefac5843123c54c0bc35d3e550d11c 100644
+index 7d9e7ff62887c11a2c6bf3217497a27e866799af..9b027090eec9969ae79420280710192f60fbd1be 100644
 --- a/psyz/src/psyz/libgpu.c
 +++ b/psyz/src/psyz/libgpu.c
 @@ -1,3 +1,4 @@
@@ -196,9 +196,9 @@ index 7d9e7ff62887c11a2c6bf3217497a27e866799af..18d43a31ceefac5843123c54c0bc35d3
  
  static void GPU_read_image() { NOT_IMPLEMENTED; }
  
-+/* Vita port: re-vita/src/vita_gpu_thread.c may run the queue on a GPU thread;
++/* Vita port: vita/src/vita_gpu_thread.c may run the queue on a GPU thread;
 + * each hook returns nonzero when it took the call (kind: 1 LoadImage, 2
-+ * StoreImage, 0 anything else) */
++ * StoreImage, 3 DrawOTag, 0 anything else) */
 +int (*Psyz_GpuHookAddque2)(int (*exec)(u_long, u_long), u_long p1, int len, u_long p2,
 +                           int kind);
 +int (*Psyz_GpuHookCwb)(u32* data, s32 n);
@@ -208,14 +208,15 @@ index 7d9e7ff62887c11a2c6bf3217497a27e866799af..18d43a31ceefac5843123c54c0bc35d3
  static int queue_len = 0;
  static u_long queue_buf[0x4000];
  
-@@ -155,6 +165,18 @@ static void GPU_Enqueue(u_long* packets) {
+@@ -155,6 +165,19 @@ static void GPU_Enqueue(u_long* packets) {
      if (sizeof(u_long) == 4) {
          // fast path for 32-bit systems
          while (1) {
 +#ifdef __vita__
-+            /* a link the game broke while the table was drawn: the PS1 GPU
-+             * would hang (MGS then resets it), the frame stops here instead
-+             * of the GPU thread reading address 0 */
++            /* a link to an address below 16 MB, where none of the game's
++             * memory is: the PS1 GPU would hang on it (MGS then resets it),
++             * the frame stops here instead of reading address 0, as the GPU
++             * thread's copy of the table does (vita_gpu_thread.c NodeValid) */
 +            if ((uintptr_t)env < 0x01000000u) {
 +                static unsigned broken;
 +                if (broken++ < 8) {
@@ -227,7 +228,7 @@ index 7d9e7ff62887c11a2c6bf3217497a27e866799af..18d43a31ceefac5843123c54c0bc35d3
              if (env->len > 0) {
                  DispatchPackets((u_long*)env->code, (int)env->len);
              }
-@@ -211,6 +233,12 @@ static int GPU_EnqueueTrampoline(u_long p1, u_long p2) {
+@@ -211,6 +234,12 @@ static int GPU_EnqueueTrampoline(u_long p1, u_long p2) {
      return 0;
  }
  
@@ -240,7 +241,7 @@ index 7d9e7ff62887c11a2c6bf3217497a27e866799af..18d43a31ceefac5843123c54c0bc35d3
  static int GPU_DataWrite(RECT* rect, u_long* data) {
      Psyz_GpuExeque();
      Draw_LoadImage(rect, data);
-@@ -222,6 +250,9 @@ static int GPU_DataRead(RECT* rect, u_long* data) {
+@@ -222,6 +251,9 @@ static int GPU_DataRead(RECT* rect, u_long* data) {
      return 0;
  }
  static int psyz_cwb(u32* data, s32 n) {
@@ -250,7 +251,7 @@ index 7d9e7ff62887c11a2c6bf3217497a27e866799af..18d43a31ceefac5843123c54c0bc35d3
      if (n > 0) {
          Draw_PushPrim((u_long*)data, n);
      }
-@@ -231,6 +262,15 @@ static int psyz_cwb(u32* data, s32 n) {
+@@ -231,6 +263,15 @@ static int psyz_cwb(u32* data, s32 n) {
  static int _param(int x) { return 0; }
  static int psyz_addque2(
      int (*exec)(u_long p1, u_long p2), u_long p1, int len, u_long p2) {
@@ -266,7 +267,7 @@ index 7d9e7ff62887c11a2c6bf3217497a27e866799af..18d43a31ceefac5843123c54c0bc35d3
      return exec(p1, p2);
  }
  static int psyz_addque(
-@@ -268,6 +308,9 @@ static int psyz_clr(RECT* rect, u32 color) {
+@@ -268,6 +309,9 @@ static int psyz_clr(RECT* rect, u32 color) {
  
  void Psyz_GpuDisplayCommand(unsigned int cmd) {
      unsigned char op = (cmd >> 24) & 0x3F;
@@ -276,7 +277,7 @@ index 7d9e7ff62887c11a2c6bf3217497a27e866799af..18d43a31ceefac5843123c54c0bc35d3
      switch (op) {
      case 0:
          Draw_Reset();
-@@ -337,6 +380,10 @@ static int psyz_sync(int mode) {
+@@ -337,6 +381,10 @@ static int psyz_sync(int mode) {
      // mode 1 process the queue and return how many elements have been queued
      // return -1 if GPU has timed out
      // but on PC the implementation is much simpler as it's always synced
@@ -365,7 +366,7 @@ index 431cbfbdd76bff908e1a3f7d96afeff1b57fc9e8..18016649b712b0ea23ef8c5e2efd7165
  static int DecodeBlock(PsyzMdecInput *input, const unsigned char quant[64],
                         const short scale[64], int16_t block[64])
 diff --git a/psyz/src/psyz/psyz_spu.c b/psyz/src/psyz/psyz_spu.c
-index 9e538e09321bd95097c94f11fa3008cf58f4be1f..585fbb235b20aa5e7d6c3d57a63951d9562b068f 100644
+index 9e538e09321bd95097c94f11fa3008cf58f4be1f..66aef022eeba02490b9f0a4e9d7475b46c4c9a7c 100644
 --- a/psyz/src/psyz/psyz_spu.c
 +++ b/psyz/src/psyz/psyz_spu.c
 @@ -53,6 +53,19 @@ static struct {
@@ -440,19 +441,7 @@ index 9e538e09321bd95097c94f11fa3008cf58f4be1f..585fbb235b20aa5e7d6c3d57a63951d9
      } else if (reg_offset == offsetof(SPU_RXX, trans_fifo)) {
          Psyz_SpuFifoWrite(value);
      }
-@@ -263,6 +283,11 @@ static void write_capture(unsigned int idx, short val) {
- }
- 
- static void sweep_tick(SpuVolumeSweep* sweep, unsigned short control) {
-+    /* fixed volume already applied: nothing to do (the common case, and this
-+     * runs 50 times per sample) */
-+    if (!(control & 0x8000) && sweep->counter == 0 &&
-+        sweep->level == (short)(control << 1))
-+        return;
-     unsigned shift = (control >> 2) & 31;
-     unsigned increment = 0x8000u >> (shift > 11 ? shift - 11 : 0);
-     int decreasing = !!(control & 0x2000);
-@@ -302,12 +327,32 @@ static void sweep_tick(SpuVolumeSweep* sweep, unsigned short control) {
+@@ -302,12 +322,32 @@ static void sweep_tick(SpuVolumeSweep* sweep, unsigned short control) {
  }
  
  static void volume_tick(SPU_RXX* rxx) {
@@ -490,7 +479,7 @@ index 9e538e09321bd95097c94f11fa3008cf58f4be1f..585fbb235b20aa5e7d6c3d57a63951d9
      rxx->main_volx.left = (short)spu.main_volume[0].level;
      rxx->main_volx.right = (short)spu.main_volume[1].level;
  }
-@@ -348,6 +393,11 @@ static int reverb_mul(int sample, u16 coefficient) {
+@@ -348,6 +388,11 @@ static int reverb_mul(int sample, u16 coefficient) {
  static void reverb_process_22050(
      int input_left, int input_right, short output[2]) {
      SPU_RXX* r = (SPU_RXX*)&_spu_RXX->rxx;
@@ -502,7 +491,7 @@ index 9e538e09321bd95097c94f11fa3008cf58f4be1f..585fbb235b20aa5e7d6c3d57a63951d9
      const int input[2] = {input_left, input_right};
      const u16 same_src[2] = {r->dLSAME, r->dRSAME};
      const u16 diff_src[2] = {r->dRDIFF, r->dLDIFF};
-@@ -443,13 +493,15 @@ static void read_cd_frame(int* left, int* right) {
+@@ -443,13 +488,15 @@ static void read_cd_frame(int* left, int* right) {
      }
  }
  
@@ -521,7 +510,7 @@ index 9e538e09321bd95097c94f11fa3008cf58f4be1f..585fbb235b20aa5e7d6c3d57a63951d9
      int cd_left, cd_right;
      volume_tick(rxx);
      read_cd_frame(&cd_left, &cd_right);
-@@ -490,19 +542,23 @@ static void spu_tick(short* out) {
+@@ -490,19 +537,23 @@ static void spu_tick(short* out) {
          reverb_input_left = reverb_input_right = 0;
      }
  
@@ -552,7 +541,7 @@ index 9e538e09321bd95097c94f11fa3008cf58f4be1f..585fbb235b20aa5e7d6c3d57a63951d9
  
      // Capture buffers back to SPU RAM, as per real hardware
      write_capture(0, (short)cd_left);
-@@ -518,6 +574,23 @@ static void spu_tick(short* out) {
+@@ -518,6 +569,23 @@ static void spu_tick(short* out) {
      }
  }
  
@@ -576,7 +565,7 @@ index 9e538e09321bd95097c94f11fa3008cf58f4be1f..585fbb235b20aa5e7d6c3d57a63951d9
  void Psyz_SpuPullSamples(short* out, int num_frames) {
      if (!spu.initialized) {
          memset(out, 0, num_frames * 2 * sizeof(short));
-@@ -529,7 +602,10 @@ void Psyz_SpuPullSamples(short* out, int num_frames) {
+@@ -529,7 +597,10 @@ void Psyz_SpuPullSamples(short* out, int num_frames) {
  }
  
  static void service_spu_irq(void (*service)(void)) {
@@ -588,7 +577,7 @@ index 9e538e09321bd95097c94f11fa3008cf58f4be1f..585fbb235b20aa5e7d6c3d57a63951d9
          Psyz_KernelPoll();
          if (service) {
              service();
-@@ -559,3 +635,40 @@ void Psyz_SpuPullSamplesServiced(short* out, int num_frames,
+@@ -559,3 +630,40 @@ void Psyz_SpuPullSamplesServiced(short* out, int num_frames,
          service_spu_irq(service);
      }
  }

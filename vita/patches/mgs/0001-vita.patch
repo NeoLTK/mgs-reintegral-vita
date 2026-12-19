@@ -4200,7 +4200,7 @@ index b6f487667d1008cf9a904d720123dab4de52a39e..e77f6d4550fe3eeca751f20833fbf9be
  
  #ifdef MGS_NATIVE
 diff --git a/source/menu/radio.c b/source/menu/radio.c
-index b5fac3114b2d656faa9033078310a00a8b62d74f..9bb377c34ac7affe33412d6ea9ed26689f1c37bf 100644
+index b5fac3114b2d656faa9033078310a00a8b62d74f..7afdcb22f5b15549a53806163cd7b72eac04d7ec 100644
 --- a/source/menu/radio.c
 +++ b/source/menu/radio.c
 @@ -4,6 +4,8 @@
@@ -4232,7 +4232,7 @@ index b5fac3114b2d656faa9033078310a00a8b62d74f..9bb377c34ac7affe33412d6ea9ed2668
  #endif
  
 +#ifdef __vita__
-+/* Test hook (--vita-test-codec-skip, re-vita/src/vita_main.c): one Codec skip
++/* Test hook (--vita-test-codec-skip, vita/src/vita_main.c): one Codec skip
 + * while the line's voice stream is requested but not started (stream state 1
 + * or 2: NewStream done, StartStream not yet), the window of the frozen Codec
 + * reported on 2026-12-10. Diagnostics only. */
