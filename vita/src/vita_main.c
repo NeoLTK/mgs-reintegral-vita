@@ -395,7 +395,7 @@ int main(int argc, char** argv) {
 
     sceIoMkdir(VITA_DATA_DIR, 0777);
     OpenLog();
-    printf("[vita] RE:INTEGRAL for PS Vita\n");
+    printf("[vita] RE:INTEGRAL for PS Vita " VITA_RELEASE "\n");
     SetClocks();
     if (chdir(VITA_DATA_DIR) != 0) {
         printf("[vita] chdir(" VITA_DATA_DIR ") failed\n");

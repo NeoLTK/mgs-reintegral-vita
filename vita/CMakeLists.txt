@@ -32,8 +32,8 @@ include("${VITASDK}/share/vita.cmake" REQUIRED)
 set(VITA_APP_NAME "Metal Gear Solid~RE:INTEGRAL") # '~': a line break (param.sfo, below)
 set(VITA_TITLEID  "MGSV00001")
 set(VITA_VERSION  "00.10")
-set(VITA_RELEASE  "0.10.2") # the release (tag vita-<this>), named in licenses/NOTICE.txt
-                           # and on the LiveArea (@VITA_RELEASE@ in template.xml)
+set(VITA_RELEASE  "0.10.3") # the release (tag vita-<this>), named in licenses/NOTICE.txt,
+                           # on the LiveArea (@VITA_RELEASE@ in template.xml) and in log.txt
 set(MGS_RELEASE_VERSION "0.3.1-vita" CACHE STRING "Release version")
 set(MGS_BUILD_COMMIT "ac80502" CACHE STRING "RE:INTEGRAL source commit")
 
@@ -129,6 +129,8 @@ set_source_files_properties(${PSYZ_VENDOR_SOURCES} PROPERTIES COMPILE_OPTIONS "-
 # this port's own files, in the library and in the executable alike
 file(GLOB VITA_PORT_SOURCES ${VITA_SRC}/*.c)
 set_source_files_properties(${VITA_PORT_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall")
+set_source_files_properties(${VITA_SRC}/vita_main.c PROPERTIES
+    COMPILE_DEFINITIONS "VITA_RELEASE=\"${VITA_RELEASE}\"")
 target_include_directories(psyz PRIVATE ${VITA_SRC})
 target_link_libraries(psyz PUBLIC SDL3::SDL3)
 
