@@ -3199,6 +3199,28 @@ index c1f6b5f560c749eea5710bc5842d507b0633c260..4f9b32de33ba4fb97e27bc92f946ded8
  typedef struct _DG_DEF {
      int             n_models;
      int             n_x_models;
+diff --git a/source/kojo/m1e1catr.c b/source/kojo/m1e1catr.c
+index 160f0547f4b6bb8055b4072f09a33731a917525a..ad1a77ec29c76345e159085099d9f1db9e715758 100644
+--- a/source/kojo/m1e1catr.c
++++ b/source/kojo/m1e1catr.c
+@@ -26,6 +26,17 @@
+ extern void AN_CaterpillerSmoke(SVECTOR *pos);
+ extern void demothrd_2_8007DA94(SVECTOR *pPosition, SVECTOR *pRotation);
+ 
++#ifdef MGS_NATIVE
++/* The wreck (NewM1E1, no gunner left) has no targets to smoke from. Moved from
++   the tank's first place to its last, it passes for rolling once: the PS1 read
++   the place of that smoke at address 8, RAM there, a crash here. The rest of
++   the frame, its sound included, stays as on the PS1. */
++#define AN_CaterpillerSmoke(pos) \
++    (lpAct->field_718_targets[0] ? AN_CaterpillerSmoke(pos) : (void)0)
++#define demothrd_2_8007DA94(pos, rot) \
++    (lpAct->field_718_targets[0] ? demothrd_2_8007DA94(pos, rot) : (void)0)
++#endif
++
+ /******************************************************************************
+  * definitions and typedefs and structures
+  */
 diff --git a/source/libdg/loader.c b/source/libdg/loader.c
 index 66f20b63440cf82a5cbf16184b54f1caae0f2d67..992cf79b3830c163f6e11b6ef1535a541cf125ca 100644
 --- a/source/libdg/loader.c
